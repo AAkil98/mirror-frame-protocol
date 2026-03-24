@@ -26,6 +26,7 @@ from mfp.core.types import (
     ChannelStatus,
     FrameValidationError,
     GlobalState,
+    PROTOCOL_VERSION,
     Receipt,
     StateValue,
     DEFAULT_FRAME_DEPTH,
@@ -194,6 +195,11 @@ class Runtime:
     def global_state(self) -> GlobalState | None:
         """Current Sg. None if no channels exist."""
         return self._sg
+
+    @property
+    def protocol_version(self) -> int:
+        """Wire protocol version supported by this runtime."""
+        return PROTOCOL_VERSION
 
     # ------------------------------------------------------------------
     # Layer 2: Administration

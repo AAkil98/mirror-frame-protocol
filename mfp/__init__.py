@@ -1,8 +1,11 @@
 """Mirror Frame Protocol — symmetric frame envelope for LLM agent communication.
 
-Library API:
+Public API (stable — everything in __all__):
     from mfp import Runtime, RuntimeConfig, bind, unbind
     from mfp import mfp_send, mfp_channels, mfp_status
+    from mfp import AgentCallable, DeliveredMessage
+
+Everything not in __all__ is internal and may change without notice.
 
 Maps to: impl/I-19_api.md
 """
@@ -17,6 +20,7 @@ from mfp.core.types import (
     ChannelId,
     ChannelInfo,
     DeliveredMessage,
+    PROTOCOL_VERSION,
     Receipt,
 )
 from mfp.runtime.pipeline import AgentCallable, RuntimeConfig
@@ -45,5 +49,8 @@ __all__ = [
     "ChannelId",
     "ChannelInfo",
     "DeliveredMessage",
+    "PROTOCOL_VERSION",
     "Receipt",
+    # Version
+    "__version__",
 ]

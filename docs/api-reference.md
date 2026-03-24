@@ -18,15 +18,22 @@ from mfp import (
     mfp_channels,
     mfp_status,
     # Types
+    AgentCallable,
     AgentId,
     AgentStatus,
     AgentError,
     AgentErrorCode,
     ChannelId,
     ChannelInfo,
+    DeliveredMessage,
     Receipt,
+    # Constants
+    PROTOCOL_VERSION,
+    __version__,
 )
 ```
+
+Everything in `__all__` is the stable public API. Everything else is internal and may change without notice.
 
 ---
 
