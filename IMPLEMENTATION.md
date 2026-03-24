@@ -126,44 +126,9 @@ Ensure no documentation suggests agents can call `establish_channel`. It is a La
 
 ---
 
-### 1.11 Split `RuntimeConfig` concerns
+### 1.11 ~~Split `RuntimeConfig` concerns~~ — DEFERRED TO 2.1
 
-**File:** `mfp/runtime/pipeline.py:44-66`
-
-`RuntimeConfig` currently mixes 13+ parameters across pipeline, security, resource limits, and storage concerns. Consider grouping into sub-configs:
-
-```python
-@dataclass(frozen=True)
-class PipelineConfig:
-    default_frame_depth: int = 4
-    encoding_algorithm: bytes = b"aes-256-gcm"
-    pipeline_timeout_seconds: float = 5.0
-
-@dataclass(frozen=True)
-class SecurityConfig:
-    validation_failure_threshold: int = 5
-    max_message_rate: int = 1000
-    max_payload_size: int = 1_048_576
-    agent_timeout_seconds: float = 30.0
-
-@dataclass(frozen=True)
-class ResourceConfig:
-    max_channels_per_agent: int = 100
-    max_agents: int = 10_000
-    max_bilateral_channels: int = 100
-    max_storage_size_mb: int = 1024
-
-@dataclass(frozen=True)
-class RuntimeConfig:
-    deployment_id: bytes = b""
-    instance_id: bytes = b""
-    pipeline: PipelineConfig = field(default_factory=PipelineConfig)
-    security: SecurityConfig = field(default_factory=SecurityConfig)
-    resources: ResourceConfig = field(default_factory=ResourceConfig)
-    storage_timeout_seconds: float = 10.0
-```
-
-**Backwards compatibility:** Keep the flat `RuntimeConfig` working during 0.2.x by accepting both forms. Remove flat form in 0.3.0.
+Deferred to Phase 2 (task 2.1). `RuntimeConfig` is used in 60+ places across tests and docs. The natural time to restructure is when adding `StorageConfig` in Phase 2, which already touches `RuntimeConfig`.
 
 ---
 
@@ -205,11 +170,47 @@ Document stability guarantees in `docs/api-reference.md`: everything in `__all__
 
 > Goal: Wire StorageEngine into Runtime so state survives restarts.
 
-### 2.1 Add `StorageConfig` to `RuntimeConfig`
+### 2.1 Restructure `RuntimeConfig` and add `StorageConfig` (includes deferred 1.11)
 
 **Files:** `mfp/runtime/pipeline.py`, `mfp/storage/engine.py`
 
-Add optional `storage: StorageConfig | None = None` field to `RuntimeConfig`. When `None`, Runtime operates in memory-only mode (current behavior). When provided, Runtime creates a `StorageEngine` on init.
+Restructure `RuntimeConfig` by grouping its 13+ parameters into sub-configs (deferred from Phase 1 task 1.11):
+
+```python
+@dataclass(frozen=True)
+class PipelineConfig:
+    default_frame_depth: int = 4
+    encoding_algorithm: bytes = b"aes-256-gcm"
+    pipeline_timeout_seconds: float = 5.0
+
+@dataclass(frozen=True)
+class SecurityConfig:
+    validation_failure_threshold: int = 5
+    max_message_rate: int = 1000
+    max_payload_size: int = 1_048_576
+    agent_timeout_seconds: float = 30.0
+
+@dataclass(frozen=True)
+class ResourceConfig:
+    max_channels_per_agent: int = 100
+    max_agents: int = 10_000
+    max_bilateral_channels: int = 100
+    max_storage_size_mb: int = 1024
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    deployment_id: bytes = b""
+    instance_id: bytes = b""
+    pipeline: PipelineConfig = field(default_factory=PipelineConfig)
+    security: SecurityConfig = field(default_factory=SecurityConfig)
+    resources: ResourceConfig = field(default_factory=ResourceConfig)
+    storage: StorageConfig | None = None
+    storage_timeout_seconds: float = 10.0
+```
+
+When `storage` is `None`, Runtime operates in memory-only mode (current behavior). When provided, Runtime creates a `StorageEngine` on init.
+
+**Migration:** Keep the flat `RuntimeConfig` constructor working during 0.3.x by accepting both flat kwargs and sub-config objects. Update all 60+ test/doc usages to the new form in this task.
 
 ---
 
