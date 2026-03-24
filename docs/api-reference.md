@@ -156,18 +156,21 @@ Handle for an active agent, providing access to agent operations.
 
 **Methods:**
 
-- **`establish_channel(peer_id: bytes, symmetric_key: bytes | None) -> ChannelId`**
-  Create a new encrypted channel to a peer agent.
+- **`send(channel_id: ChannelId, payload: bytes) -> Receipt`**
+  Send a message on a channel. Requires ACTIVE state.
 
-  - `peer_id` — Target agent's ID (32 bytes)
-  - `symmetric_key` — ChaCha20-Poly1305 key (32 bytes) or `None` to auto-generate
+- **`channels() -> list[ChannelInfo]`**
+  List channels visible to this agent. Requires ACTIVE state.
 
-  Returns the new `ChannelId`.
+- **`status() -> AgentStatus`**
+  Query own lifecycle status. Requires BOUND or ACTIVE state.
+
+**Note:** Channel establishment is a Layer 2 (admin) operation on `Runtime`, not on `AgentHandle`.
 
 **Example:**
 ```python
 handle = bind(runtime, my_agent)
-channel_id = handle.establish_channel(peer_id, symmetric_key=None)
+channel_id = runtime.establish_channel(handle.agent_id, peer_handle.agent_id)
 ```
 
 ---

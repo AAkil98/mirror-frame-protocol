@@ -295,7 +295,6 @@ class DeliveredMessage:
     channel: ChannelId
     message_id: MessageId
     correlation_id: str = field(default="")  # Trace ID for observability
-    message_id: MessageId
 
 
 @dataclass(frozen=True)

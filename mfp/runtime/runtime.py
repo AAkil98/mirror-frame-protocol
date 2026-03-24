@@ -39,6 +39,7 @@ from mfp.runtime.channels import (
     get_channel,
     get_channels_for_agent,
 )
+from mfp.runtime.deduplication import DeduplicationTracker
 from mfp.runtime.pipeline import (
     AgentCallable,
     RuntimeConfig,
@@ -97,6 +98,7 @@ class Runtime:
         self._sg: GlobalState | None = None
         self._incremental_sg: IncrementalSg | None = None  # Merkle tree for O(log N) Sg
         self._agent_counter: int = 0
+        self._deduplication = DeduplicationTracker()
         self._logger = get_logger(__name__)
 
         # Log runtime initialization
@@ -335,6 +337,7 @@ class Runtime:
             self._incremental_sg.remove_channel(channel_id)
 
         ch_close(self._channels, channel_id)
+        self._deduplication.clear_channel(channel_id)
         self._recompute_sg()  # Sync _sg with tree root
 
         # Deactivate agents that have no remaining channels (ACTIVE → BOUND)
@@ -478,6 +481,9 @@ class Runtime:
                 q_quarantine_channel(channel)
             raise
 
+        # Replay protection: record message ID
+        self._deduplication.is_duplicate(channel_id, result.receipt.message_id)
+
         # Success: advance state
         advance_channel(channel, result.new_local_state)
         reset_failure_count(channel)
@@ -509,6 +515,19 @@ class Runtime:
         metrics.observe_message_size(len(payload))
 
         return receipt
+
+    def check_agent_state(self, agent_id: AgentId) -> AgentState:
+        """Return the current state of an agent.
+
+        Layer 1 method — safe for AgentHandle to call without
+        reaching into Runtime internals.
+
+        Maps to: runtime-interface.md §3.
+        """
+        record = self._agents.get(agent_id.value)
+        if record is None:
+            raise AgentError(AgentErrorCode.UNBOUND, "Agent not bound")
+        return record.state
 
     def get_channels(self, agent_id: AgentId) -> list[ChannelInfo]:
         """Return agent-visible channel information.

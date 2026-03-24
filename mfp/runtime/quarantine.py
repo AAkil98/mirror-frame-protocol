@@ -98,10 +98,6 @@ def quarantine_agent(
     )
     logger.warning(f"Agent quarantined: {reason}", context=context)
 
-    """Original docstring continued...
-
-    Maps to: runtime-interface.md §8.3.
-    """
     agent.state = AgentState.QUARANTINED
     agent.quarantine_reason = reason
 

@@ -16,9 +16,10 @@ from mfp.core.types import (
     AgentStatus,
     ChannelId,
     ChannelInfo,
+    DeliveredMessage,
     Receipt,
 )
-from mfp.runtime.pipeline import RuntimeConfig
+from mfp.runtime.pipeline import AgentCallable, RuntimeConfig
 from mfp.runtime.runtime import Runtime
 
 __version__ = "0.1.0"
@@ -36,11 +37,13 @@ __all__ = [
     "mfp_channels",
     "mfp_status",
     # Types
+    "AgentCallable",
     "AgentId",
     "AgentStatus",
     "AgentError",
     "AgentErrorCode",
     "ChannelId",
     "ChannelInfo",
+    "DeliveredMessage",
     "Receipt",
 ]

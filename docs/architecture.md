@@ -195,7 +195,9 @@ User-facing API for agent operations.
 Agent binding and handle management:
 - **bind()** — Register agent callable with runtime, return `AgentHandle`
 - **unbind()** — Deregister agent
-- **AgentHandle.establish_channel()** — Create channel to peer
+- **AgentHandle.send()** — Send message on channel
+- **AgentHandle.channels()** — List visible channels
+- **AgentHandle.status()** — Query own lifecycle status
 
 ### `identity.py`
 

@@ -72,12 +72,10 @@ class AgentHandle:
 
         Raises AgentError with appropriate code if not.
         """
-        record = self._runtime._agents.get(self._agent_id.value)
-        if record is None:
-            raise AgentError(AgentErrorCode.UNBOUND, "Agent not bound")
-        if record.state == AgentState.QUARANTINED:
+        state = self._runtime.check_agent_state(self._agent_id)
+        if state == AgentState.QUARANTINED:
             raise AgentError(AgentErrorCode.QUARANTINED, "Agent is quarantined")
-        if record.state not in allowed:
+        if state not in allowed:
             raise AgentError(
                 AgentErrorCode.UNBOUND,
                 "Operation not available in current state",
