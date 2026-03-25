@@ -153,9 +153,9 @@ pytest --cov=mfp --cov-report=term-missing
 
 ## Project Status
 
-**Version:** 0.1.0 (Alpha)
+**Version:** 1.0.0 (Stable)
 
-Core single-runtime pipeline is complete. Storage and federation modules are built but not yet integrated into the Runtime. See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the roadmap to 1.0.0.
+All 7 implementation phases complete. Full single-runtime pipeline, persistence (SQLite), federation (TCP bilateral channels), async support, per-channel message ordering, audit events with redaction, and sliding window rate limiting. See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full changelog.
 
 **Test Coverage:** 813 tests passing (591 unit, 191 integration, 27 E2E, 4 benchmark)
 
