@@ -68,7 +68,7 @@ from mfp.federation.wire import (
     parse_wire_message,
     validate_envelope,
 )
-from mfp.observability.logging import LogContext, get_logger, log_audit_event
+from mfp.observability.logging import AuditEventType, LogContext, get_logger, log_audit_event
 from mfp.observability.metrics import get_metrics_collector
 from mfp.storage.engine import RuntimeMeta, StorageEngine
 from mfp.runtime.quarantine import (
@@ -436,7 +436,7 @@ class Runtime:
             agent_id=agent_id.value.hex()[:8],
             operation="bind_agent",
         )
-        log_audit_event("agent_bound", context, agent_count=len(self._agents))
+        log_audit_event(AuditEventType.AGENT_BOUND, context, agent_id=agent_id.value.hex()[:8])
 
         return agent_id
 

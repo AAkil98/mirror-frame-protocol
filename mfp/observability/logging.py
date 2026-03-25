@@ -198,36 +198,115 @@ def set_logging_config(config: LoggingConfig):
         logger.config = config
 
 
-# Convenience functions for common log patterns
+# ---------------------------------------------------------------------------
+# Audit Event Schema — runtime-interface.md §9.6
+# ---------------------------------------------------------------------------
+
+
+class AuditEventType(Enum):
+    """Audit event types matching spec (runtime-interface.md §9.6)."""
+
+    AGENT_BOUND = "agent_bound"
+    AGENT_UNBOUND = "agent_unbound"
+    CHANNEL_ESTABLISHED = "channel_established"
+    CHANNEL_CLOSED = "channel_closed"
+    MESSAGE_SENT = "message_sent"
+    MESSAGE_DELIVERED = "message_delivered"
+    MESSAGE_REJECTED = "message_rejected"
+    QUARANTINE_AGENT = "quarantine_agent"
+    QUARANTINE_CHANNEL = "quarantine_channel"
+    RESTORE_AGENT = "restore_agent"
+    RESTORE_CHANNEL = "restore_channel"
+    BILATERAL_BOOTSTRAP = "bilateral_bootstrap"
+    RECOVERY_STARTED = "recovery_started"
+    RECOVERY_COMPLETED = "recovery_completed"
+
+
+_REQUIRED_FIELDS: dict[AuditEventType, set[str]] = {
+    AuditEventType.AGENT_BOUND: {"agent_id"},
+    AuditEventType.AGENT_UNBOUND: {"agent_id", "reason"},
+    AuditEventType.CHANNEL_ESTABLISHED: {"channel_id", "agent_a", "agent_b"},
+    AuditEventType.CHANNEL_CLOSED: {"channel_id", "reason"},
+    AuditEventType.MESSAGE_SENT: {"channel_id", "sender", "step"},
+    AuditEventType.MESSAGE_DELIVERED: {"channel_id", "recipient", "step"},
+    AuditEventType.MESSAGE_REJECTED: {"channel_id", "step", "failure_type"},
+    AuditEventType.QUARANTINE_AGENT: {"agent_id", "reason"},
+    AuditEventType.QUARANTINE_CHANNEL: {"channel_id", "reason"},
+    AuditEventType.RESTORE_AGENT: {"agent_id"},
+    AuditEventType.RESTORE_CHANNEL: {"channel_id"},
+    AuditEventType.BILATERAL_BOOTSTRAP: {"bilateral_id", "peer_runtime"},
+    AuditEventType.RECOVERY_STARTED: {"bilateral_id", "diagnosis"},
+    AuditEventType.RECOVERY_COMPLETED: {"bilateral_id", "result"},
+}
+
+_REDACTED_FIELDS: set[str] = {
+    "payload", "plaintext", "ratchet_state", "local_state",
+    "global_state", "encoding_key", "key", "nonce",
+    "shared_prng_seed", "prng_seed", "frame", "frame_open",
+    "frame_close", "frame_data", "state_value",
+}
+
+
+def _redact_fields(details: dict[str, Any]) -> dict[str, Any]:
+    """Redact sensitive fields from audit event details."""
+    result = {}
+    for k, value in details.items():
+        if k in _REDACTED_FIELDS:
+            result[k] = "[REDACTED]"
+        elif isinstance(value, bytes) and len(value) > 8:
+            result[k] = value.hex()[:8] + "..."
+        else:
+            result[k] = value
+    return result
 
 
 def log_audit_event(
-    event_type: str,
+    event_type: AuditEventType | str,
     context: LogContext,
     success: bool = True,
     **details: Any,
-):
-    """Log an audit event (channel creation, quarantine, etc.).
+) -> None:
+    """Log a structured audit event with validation and redaction.
 
-    Args:
-        event_type: Type of audit event (e.g., "channel_established", "agent_quarantined")
-        context: Log context with correlation ID
-        success: Whether the operation succeeded
-        **details: Additional event-specific details
+    Accepts AuditEventType enum or string (backward compatible).
+    Validates required fields (warns on missing, does not crash).
+    Automatically redacts sensitive fields per spec redaction rules.
+
+    Maps to: runtime-interface.md §9.6
     """
     config = _LOGGING_CONFIG or LoggingConfig()
     if not config.audit_events:
         return
 
-    logger = get_logger("mfp.audit")
+    # Normalize event_type to enum if possible
+    if isinstance(event_type, str):
+        try:
+            event_type = AuditEventType(event_type)
+        except ValueError:
+            pass  # Allow unknown types for forward compatibility
+
+    # Validate required fields
+    if isinstance(event_type, AuditEventType):
+        required = _REQUIRED_FIELDS.get(event_type, set())
+        missing = required - set(details.keys())
+        if missing:
+            get_logger("mfp.audit").warning(
+                f"Audit event {event_type.value} missing fields: {missing}",
+                context=context,
+            )
+
+    # Redact sensitive fields
+    safe_details = _redact_fields(details)
+
+    event_name = event_type.value if isinstance(event_type, AuditEventType) else event_type
     status = "success" if success else "failure"
 
-    logger.info(
-        f"Audit: {event_type}",
+    get_logger("mfp.audit").info(
+        f"Audit: {event_name}",
         context=context,
-        event_type=event_type,
+        event_type=event_name,
         status=status,
-        **details,
+        **safe_details,
     )
 
 

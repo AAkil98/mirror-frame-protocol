@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from mfp.core.types import AgentState, Channel, ChannelId, ChannelStatus
-from mfp.observability.logging import LogContext, get_logger, log_audit_event
+from mfp.observability.logging import AuditEventType, LogContext, get_logger, log_audit_event
 
 if TYPE_CHECKING:
     from mfp.runtime.runtime import AgentRecord, ChannelRegistry
@@ -64,10 +64,10 @@ def quarantine_channel(channel: Channel, reason: str = "") -> None:
         operation="quarantine_channel",
     )
     log_audit_event(
-        "channel_quarantined",
+        AuditEventType.QUARANTINE_CHANNEL,
         context,
+        channel_id=channel.channel_id.value.hex()[:8],
         reason=reason,
-        failure_count=channel.validation_failure_count,
     )
     logger.warning(f"Channel quarantined: {reason}", context=context)
 
@@ -91,10 +91,10 @@ def quarantine_agent(
         operation="quarantine_agent",
     )
     log_audit_event(
-        "agent_quarantined",
+        AuditEventType.QUARANTINE_AGENT,
         context,
+        agent_id=agent.agent_id.value.hex()[:8],
         reason=reason,
-        message_count=agent.message_count,
     )
     logger.warning(f"Agent quarantined: {reason}", context=context)
 
