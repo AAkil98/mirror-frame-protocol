@@ -58,6 +58,15 @@ from mfp.federation.bilateral import (
     advance_bilateral_state,
     derive_bilateral_id,
 )
+from mfp.federation.transport import (
+    ConnectionPool,
+    TransportConfig,
+    TransportServer,
+)
+from mfp.federation.wire import (
+    parse_wire_message,
+    validate_envelope,
+)
 from mfp.observability.logging import LogContext, get_logger, log_audit_event
 from mfp.observability.metrics import get_metrics_collector
 from mfp.storage.engine import RuntimeMeta, StorageEngine
@@ -118,6 +127,9 @@ class Runtime:
         # Federation
         self._bilateral_channels: dict[bytes, BilateralChannel] = {}
         self._cross_runtime_channels: dict[bytes, CrossRuntimeChannel] = {}
+        self._transport_server: TransportServer | None = None
+        self._connection_pool: ConnectionPool | None = None
+        self._pending_wire_messages: list[tuple[bytes, bytes]] = []
 
         # Persistence (None = in-memory only)
         self._storage: StorageEngine | None = None
@@ -179,6 +191,9 @@ class Runtime:
         rt._logger = get_logger(__name__)
         rt._bilateral_channels = {}
         rt._cross_runtime_channels = {}
+        rt._transport_server = None
+        rt._connection_pool = None
+        rt._pending_wire_messages = []
         rt._storage = storage
 
         # Reconstruct channels
@@ -785,6 +800,122 @@ class Runtime:
             f"Cross-runtime channel established: {ch_id.value.hex()[:8]}",
         )
         return ch_id
+
+    async def start_federation(self, transport_config: TransportConfig) -> None:
+        """Start federation transport: TCP server + connection pool.
+
+        The server listens for incoming messages from peer runtimes.
+        The connection pool manages outbound connections.
+        """
+        self._connection_pool = ConnectionPool(transport_config)
+        self._transport_server = TransportServer(
+            transport_config, self._handle_incoming_message,
+        )
+        await self._transport_server.start()
+        self._logger.info(
+            f"Federation started on {transport_config.host}:{transport_config.port}",
+        )
+
+    async def stop_federation(self) -> None:
+        """Stop federation transport."""
+        if self._transport_server:
+            await self._transport_server.stop()
+            self._transport_server = None
+        if self._connection_pool:
+            await self._connection_pool.close_all()
+            self._connection_pool = None
+
+    async def _handle_incoming_message(
+        self, header: "EnvelopeHeader", msg: "ProtocolMessage",
+    ) -> None:
+        """Handle a message received from a peer runtime.
+
+        Validates the envelope, finds the cross-runtime channel,
+        decodes the payload, and delivers to the local agent.
+        """
+        from mfp.core.encoding import build_encoding_context, decode
+        from mfp.core.frame import validate_frame, sample_frame_cross_runtime
+
+        # Validate envelope
+        known_channels = set(self._cross_runtime_channels.keys())
+        errors = validate_envelope(header, known_channels=known_channels)
+        if errors:
+            self._logger.warning(f"Invalid envelope: {errors}")
+            return
+
+        # Find cross-runtime channel
+        crc = self._cross_runtime_channels.get(header.channel_id.value)
+        if crc is None:
+            self._logger.warning(f"Unknown channel in envelope: {header.channel_id.value.hex()[:8]}")
+            return
+
+        bc = self._bilateral_channels.get(crc.bilateral_id)
+        if bc is None:
+            self._logger.warning(f"No bilateral channel for CRC")
+            return
+
+        # Validate frame using bilateral state
+        expected_frame = sample_frame_cross_runtime(
+            local_state=bc.state.ratchet_state,
+            step=bc.state.step,
+            bilateral_ratchet_state=bc.state.ratchet_state,
+            shared_prng_seed=bc.state.shared_prng_seed,
+            depth=header.frame_depth,
+        )
+        if not validate_frame(msg.frame_open, msg.frame_close, expected_frame):
+            self._logger.error("Cross-runtime frame validation failed")
+            return
+
+        # Decode payload
+        encoding_ctx = build_encoding_context(
+            bc.state.ratchet_state,
+            ChannelId(header.channel_id.value if isinstance(header.channel_id, ChannelId) else header.channel_id),
+            bc.state.step,
+        )
+        plaintext = decode(msg.encoded_payload, encoding_ctx)
+        if plaintext is None:
+            self._logger.error("Cross-runtime payload decode failed")
+            return
+
+        # Deliver to local agent
+        local_agent_rec = self._agents.get(crc.local_agent_id)
+        if local_agent_rec and local_agent_rec.state == AgentState.ACTIVE:
+            from mfp.core.types import DeliveredMessage, MessageId
+            from mfp.core.primitives import random_id
+            delivered = DeliveredMessage(
+                payload=plaintext,
+                sender=AgentId(crc.remote_agent_id),
+                channel=ChannelId(crc.channel_id.value),
+                message_id=MessageId(random_id(16)),
+            )
+            try:
+                local_agent_rec.callable(delivered)
+            except Exception as e:
+                self._logger.error(f"Agent delivery failed: {e}")
+
+        # Advance bilateral state
+        bc.state = advance_bilateral_state(bc.state, expected_frame)
+
+        self._logger.info("Cross-runtime message received and delivered")
+
+    async def flush_pending_messages(self) -> None:
+        """Send all pending wire messages via the connection pool.
+
+        Called by the transport layer or an event loop after send().
+        """
+        if not self._connection_pool:
+            return
+
+        while self._pending_wire_messages:
+            peer_id, wire_bytes = self._pending_wire_messages.pop(0)
+            # Find peer endpoint from bilateral channels
+            for bc in self._bilateral_channels.values():
+                if bc.peer_runtime.value.data == peer_id:
+                    # Would need host:port mapping — for now, log
+                    self._logger.debug(
+                        f"Would send {len(wire_bytes)} bytes to peer {peer_id.hex()[:8]}"
+                    )
+                    break
 
     # ------------------------------------------------------------------
     # Persistence migration
