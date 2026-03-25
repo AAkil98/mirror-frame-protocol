@@ -39,10 +39,30 @@ def check_validation_failure(channel: Channel, threshold: int) -> bool:
 
 
 def check_rate_limit(message_count: int, max_rate: int) -> bool:
-    """True if agent has exceeded its message rate limit. 0 = unlimited."""
+    """True if agent has exceeded its message rate limit. 0 = unlimited.
+
+    DEPRECATED: Use check_rate_limit_window() for sliding window behavior.
+    This cumulative check is kept for backward compatibility.
+    """
     if max_rate == 0:
         return False
     return message_count > max_rate
+
+
+def check_rate_limit_window(
+    timestamps: list[float], max_rate: int, window: float = 1.0,
+) -> bool:
+    """Sliding window rate limiter. Returns True if rate exceeded.
+
+    Prunes timestamps older than `window` seconds, then checks count.
+    0 max_rate = unlimited.
+    """
+    if max_rate == 0:
+        return False
+    import time
+    now = time.time()
+    timestamps[:] = [t for t in timestamps if now - t < window]
+    return len(timestamps) >= max_rate
 
 
 # ---------------------------------------------------------------------------

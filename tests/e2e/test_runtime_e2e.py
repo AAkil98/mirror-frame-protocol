@@ -324,17 +324,13 @@ class TestCustomRuntimeConfig:
         b = rt.bind_agent(noop_agent)
         ch = rt.establish_channel(a, b)
 
-        # Send up to the limit
-        rt.send(a, ch, b"msg 0")  # message_count becomes 1
-        rt.send(a, ch, b"msg 1")  # message_count becomes 2
+        # Sliding window: max 2 messages per 1-second window
+        rt.send(a, ch, b"msg 0")  # window count = 1
+        rt.send(a, ch, b"msg 1")  # window count = 2 (at limit)
 
-        # check_rate_limit(2, 2) -> 2 > 2 -> False, so 3rd send OK
-        # After 3rd send, message_count = 3
-        # check_rate_limit(3, 2) -> 3 > 2 -> True -> quarantine on 4th attempt
-        rt.send(a, ch, b"msg 2")
-
+        # 3rd send in same window → exceeds rate → quarantine
         with pytest.raises(AgentError) as exc:
-            rt.send(a, ch, b"msg 3")
+            rt.send(a, ch, b"msg 2")
         assert exc.value.code == AgentErrorCode.QUARANTINED
 
     def test_deterministic_identity_from_config(self):

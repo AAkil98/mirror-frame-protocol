@@ -10,6 +10,7 @@ Maps to: impl/I-06_runtime.md
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
 
 from mfp.agent.identity import generate_agent_id
@@ -73,6 +74,7 @@ from mfp.observability.metrics import get_metrics_collector
 from mfp.storage.engine import RuntimeMeta, StorageEngine
 from mfp.runtime.quarantine import (
     check_rate_limit,
+    check_rate_limit_window,
     check_validation_failure,
     increment_failure_count,
     quarantine_agent as q_quarantine_agent,
@@ -98,7 +100,8 @@ class AgentRecord:
     callable: AgentCallable  # AgentCallable or AsyncAgentCallable
     is_async: bool = False
     channels: set[bytes] = field(default_factory=set)
-    message_count: int = 0
+    message_count: int = 0  # Kept for backward compat / metrics
+    _message_timestamps: list[float] = field(default_factory=list)
     quarantine_reason: str = ""
 
 
@@ -1024,8 +1027,8 @@ class Runtime:
         if sender_rec.state != AgentState.ACTIVE:
             raise AgentError(AgentErrorCode.UNBOUND, "Sender is not active")
 
-        # Rate limit check
-        if check_rate_limit(sender_rec.message_count, self._config.max_message_rate):
+        # Rate limit check (sliding window — messages per second)
+        if check_rate_limit_window(sender_rec._message_timestamps, self._config.max_message_rate):
             self.quarantine_agent(sender, "Rate limit exceeded")
             raise AgentError(AgentErrorCode.QUARANTINED, "Rate limit exceeded")
 
@@ -1094,6 +1097,7 @@ class Runtime:
             advance_channel(channel, result.new_local_state)
             reset_failure_count(channel)
             sender_rec.message_count += 1
+            sender_rec._message_timestamps.append(time.time())
 
             # Update Merkle tree incrementally (O(log N) instead of O(N))
             self._update_channel_in_tree(channel_id, result.new_local_state)
@@ -1164,7 +1168,7 @@ class Runtime:
         if sender_rec.state != AgentState.ACTIVE:
             raise AgentError(AgentErrorCode.UNBOUND, "Sender is not active")
 
-        if check_rate_limit(sender_rec.message_count, self._config.max_message_rate):
+        if check_rate_limit_window(sender_rec._message_timestamps, self._config.max_message_rate):
             self.quarantine_agent(sender, "Rate limit exceeded")
             raise AgentError(AgentErrorCode.QUARANTINED, "Rate limit exceeded")
 
@@ -1217,6 +1221,7 @@ class Runtime:
             advance_channel(channel, result.new_local_state)
             reset_failure_count(channel)
             sender_rec.message_count += 1
+            sender_rec._message_timestamps.append(time.time())
             self._update_channel_in_tree(channel_id, result.new_local_state)
             with self._sg_lock:
                 self._recompute_sg()
