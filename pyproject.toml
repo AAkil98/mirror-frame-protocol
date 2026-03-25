@@ -48,6 +48,9 @@ Repository = "https://github.com/Madahub-dev/MFP"
 [tool.setuptools]
 packages = ["mfp", "mfp.core", "mfp.runtime", "mfp.agent", "mfp.storage", "mfp.federation", "mfp.config", "mfp.observability"]
 
+[tool.setuptools.package-data]
+mfp = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

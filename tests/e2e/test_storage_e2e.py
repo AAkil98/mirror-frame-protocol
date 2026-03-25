@@ -317,8 +317,8 @@ class TestEncryptionAtRest:
 
 class TestSchemaVersion:
 
-    def test_schema_version_is_one(self):
-        """Create schema, verify version = 1."""
+    def test_schema_version_matches_constant(self):
+        """Create schema, verify version matches SCHEMA_VERSION."""
         engine = make_engine_on_conn("")
         cfg = make_deterministic_config()
         rid = runtime_id_from_config(cfg)
@@ -335,7 +335,7 @@ class TestSchemaVersion:
         engine.save_runtime_meta(meta)
 
         version = get_schema_version(engine._conn)
-        assert version == 1
+        assert version == SCHEMA_VERSION
 
         engine.close()
 
