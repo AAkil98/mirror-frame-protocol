@@ -145,6 +145,7 @@ class Runtime:
         if self._config.storage is not None:
             self._storage = StorageEngine(self._config.storage)
             self._persist_meta()
+        self._storage_degraded: bool = False
 
         # Log runtime initialization
         context = LogContext(
@@ -212,6 +213,7 @@ class Runtime:
         rt._connection_pool = None
         rt._pending_wire_messages = []
         rt._storage = storage
+        rt._storage_degraded = False
 
         # Reconstruct channels
         status_map = {
@@ -397,6 +399,11 @@ class Runtime:
     def protocol_version(self) -> int:
         """Wire protocol version supported by this runtime."""
         return PROTOCOL_VERSION
+
+    @property
+    def storage_degraded(self) -> bool:
+        """True if the last storage operation failed (circuit breaker may be open)."""
+        return self._storage_degraded
 
     # ------------------------------------------------------------------
     # Layer 2: Administration
@@ -1168,8 +1175,10 @@ class Runtime:
                     self._storage.advance_channel(
                         channel_id.value, result.new_local_state, self._sg,
                     )
+                    self._storage_degraded = False
                 except Exception as e:
-                    self._logger.error(
+                    self._storage_degraded = True
+                    self._logger.warning(
                         f"Storage write failed after send — state diverged: {e}",
                         context=context,
                     )
@@ -1297,8 +1306,10 @@ class Runtime:
                     self._storage.advance_channel(
                         channel_id.value, result.new_local_state, self._sg,
                     )
+                    self._storage_degraded = False
                 except Exception as e:
-                    self._logger.error(f"Storage write failed after async send: {e}", context=context)
+                    self._storage_degraded = True
+                    self._logger.warning(f"Storage write failed after async send: {e}", context=context)
 
         return Receipt(
             message_id=result.receipt.message_id,
@@ -1386,8 +1397,10 @@ class Runtime:
                     created_at=int(time.time()),
                     updated_at=int(time.time()),
                 ))
+                self._storage_degraded = False
             except Exception as e:
-                self._logger.error(
+                self._storage_degraded = True
+                self._logger.warning(
                     f"Storage write failed for bilateral state: {e}",
                     context=context,
                 )
