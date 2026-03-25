@@ -271,16 +271,22 @@ def validate_frame(
 ) -> bool:
     """Validate a message's frame pair.
 
-    Check 1: Mirror symmetry (not constant-time — public structure).
-    Check 2: State match (constant-time — prevents timing side channels).
+    Check 1: Mirror symmetry — not constant-time. The mirror structure is
+    public protocol knowledge (spec.md §3.4), so timing does not leak secret
+    state. Audited Phase 6 (task 6.1): confirmed non-secret.
+
+    Check 2: State match — constant-time via hmac.compare_digest(). This
+    compares against the expected frame derived from secret ratchet state.
+    Timing leak here would reveal whether a forged frame is "close" to valid.
+    Audited Phase 6 (task 6.1): confirmed constant-time.
 
     Maps to: spec.md §3.4, runtime-interface.md §9.5.
     """
-    # Check 1: frame_close must be mirror(frame_open)
+    # Check 1: frame_close must be mirror(frame_open) — structural check
     if frame_close != frame_open.mirror():
         return False
 
-    # Check 2: frame_open must match expected (constant-time)
+    # Check 2: frame_open must match expected — constant-time (security-critical)
     return constant_time_equal(
         frame_open.to_bytes(),
         expected_frame.to_bytes(),

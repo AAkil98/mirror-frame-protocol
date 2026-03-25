@@ -2,6 +2,14 @@
 
 All functions are pure. They take values, return values, and modify nothing.
 
+Security audit (Phase 6, task 6.2):
+- advance(): HMAC-SHA-256(key: state, message: frame_bytes) — one-way, verified
+- Frame bytes included in ratchet → replay of old frame impossible
+- bilateral_advance(): advances ratchet_state and shared_prng_seed independently
+- bilateral_seed(): lexicographic ordering ensures deterministic S_AB0
+- State zeroing: handled by channels.py:close_channel (zeros to 0x00*32)
+- Forward secrecy: compromising current state does not reveal prior states
+
 Maps to: impl/I-03_ratchet.md
 """
 
