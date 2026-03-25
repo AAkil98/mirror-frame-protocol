@@ -1,6 +1,6 @@
-# MFP Seed Context — Post Phase 4 (Resuming at Phase 5)
+# MFP Seed Context — Post Phase 5 (Resuming at Phase 6)
 
-> Handoff document for a fresh Claude session. Covers the current state of the pymfp implementation after Phases 1–4 are complete, and the remaining work (Phases 5–7) to reach 1.0.0.
+> Handoff document for a fresh Claude session. Covers the current state of the pymfp implementation after Phases 1–5 are complete, and the remaining work (Phases 6–7) to reach 1.0.0.
 
 ---
 
@@ -8,8 +8,8 @@
 
 **mirror-frame-protocol** — the reference Python implementation of the Mirror Frame Protocol (MFP), a structural integrity mechanism for LLM agent-to-agent communication. Published as `pymfp` on PyPI. Apache 2.0.
 
-- `mfp/` — All implementation code (25 modules, ~8,800 LOC).
-- `tests/` — 835 tests (591 unit, 191 integration, 42 E2E, 11 benchmark). All passing.
+- `mfp/` — All implementation code (25 modules, ~9,200 LOC).
+- `tests/` — 858 tests (614 unit, 192 integration, 42 E2E, 11 benchmark). All passing.
 - `docs/` — Hand-written documentation (quickstart, architecture, API reference, security, production guide, server guide, contributing).
 
 ### Repo Constellation
@@ -29,7 +29,7 @@ Local adjacent path: `../mfp-spec/` for spec cross-references.
 
 ---
 
-## 2. What's Been Done (Phases 1–4)
+## 2. What's Been Done (Phases 1–5)
 
 ### Phase 1: API Stabilization — COMPLETE
 
@@ -99,6 +99,26 @@ Full async pipeline:
 - Async tool variants: `mfp_send_async`, `mfp_channels_async`, `mfp_status_async`
 - 3 async benchmarks: sync ~1300 msg/s, async (async callable) ~4200 msg/s (3x faster — no thread timeout overhead)
 
+### Phase 5: Spec Compliance — COMPLETE
+
+Spec work (8 commits in mfp-spec repo, branch phase-5/spec-compliance):
+- **5.1** — RFC 2119 conformance language added to all 6 spec docs (MUST/SHOULD/MAY)
+- **5.2** — Encoding algorithm registry defined (spec.md §6.8): algorithm ID format, AES-256-GCM REQUIRED, cross-runtime negotiation rules
+- **5.4** — Concurrency model defined (runtime-interface.md §4.9): per-channel serialization MUST, cross-channel concurrency MAY, Sg atomicity MUST
+- **5.6** — Audit event schema defined (runtime-interface.md §9.6): 14 event types, required fields, 6 redaction rules
+- **5.8** — Version negotiation protocol defined (federation.md §5.6): HELLO/VERSION_MISMATCH, once per bilateral channel
+- **5.9** — OQ1 resolved: 3 isolation tiers (Level 1 MUST, Level 2 SHOULD, Level 3 MAY), pymfp 1.0 = Level 1
+- **5.11** — OQ3 resolved: 256-bit CSPRNG entropy floor, CSPRNGError, no weak fallback (spec.md §5.7)
+- **5.12** — OQ4 resolved: recovery convergence — max_attempts, CORRUPTION escalation, RESYNC algorithm (federation.md §7.6)
+- **5.10** — OQ2 resolved: covered by 5.2+5.3
+
+Implementation (3 commits):
+- **5.3** — Algorithm negotiation: `negotiate_algorithm()`, `supported_algorithms` in RuntimeConfig, `encoding_algorithm` on BilateralChannel
+- **5.5** — Per-channel message ordering: `_channel_locks` + `_sg_lock`, lock order channel->sg
+- **5.7** — Audit event schema: `AuditEventType` enum (14 members), `_REQUIRED_FIELDS`, `_REDACTED_FIELDS`, rewritten `log_audit_event()` with validation + redaction
+
+23 new tests (6 algorithm, 4 ordering, 13 audit).
+
 ---
 
 ## 3. Current Public API Surface
@@ -147,7 +167,7 @@ class RuntimeConfig:
     storage: StorageConfig | None = None   # NEW — opt-in persistence
 ```
 
-### Key Runtime Methods (added in Phases 1–4)
+### Key Runtime Methods (added in Phases 1–5)
 
 ```python
 # Layer 1 (agent-facing)
@@ -195,6 +215,9 @@ enable_persistence(storage_config) -> None   # NEW
 | **Federation/bilateral** | Yes | **Yes** | **FIXED** — bootstrap, cross-runtime channels, TRANSIT |
 | **TCP transport** | Yes | **Yes** | **FIXED** — start/stop_federation, incoming handler |
 | **Wire format** | Yes | **Yes** | **FIXED** — used in cross-runtime pipeline |
+| **Algorithm negotiation** | **Yes** | **Yes** | **NEW** — `negotiate_algorithm()`, per-bilateral |
+| **Per-channel ordering** | **Yes** | **Yes** | **NEW** — `_channel_locks` + `_sg_lock`, lock order channel->sg |
+| **Audit events** | **Yes** | **Yes** | **NEW** — 14 event types, validation + redaction |
 | Circuit breakers | Yes | Partial | Used in bilateral + storage |
 | Timeouts | Yes | **Yes** | Thread-based (sync) + asyncio (async) |
 | **Recovery protocol** | Yes | **No** | Logic exists, no orchestration loop |
@@ -206,20 +229,9 @@ enable_persistence(storage_config) -> None   # NEW
 
 ---
 
-## 5. What Remains (Phases 5–7)
+## 5. What Remains (Phases 6–7)
 
-### Phase 5: Spec Compliance (0.6.0) — NEXT
-
-See `IMPLEMENTATION.md` tasks 5.1–5.12. Key items:
-- Add RFC 2119 conformance language to spec
-- Define encoding algorithm registry + cross-runtime negotiation
-- Define concurrency model (per-channel ordering guarantees)
-- Define audit event schema with redaction rules
-- Define version negotiation for wire format
-- Resolve all 4 open questions (OQ1–OQ4)
-- Implement per-channel message ordering (locks)
-
-### Phase 6: Hardening (0.7.0–0.9.0)
+### Phase 6: Hardening (0.7.0–0.9.0) — NEXT
 
 See `IMPLEMENTATION.md` tasks 6.1–6.14. Key items:
 - Security audit (crypto, ratchet, storage encryption)
@@ -261,13 +273,13 @@ All 6 documents are marked `status: complete`. They are the design authority.
 
 ---
 
-## 7. Spec Gaps (unchanged — for Phase 5)
+## 7. Spec Gaps — ALL RESOLVED (Phase 5)
 
-- **S1** — 4 open questions not closed (OQ1–OQ4)
-- **S2** — No RFC 2119 conformance clause
-- **S3** — No version negotiation protocol
-- **S4** — No concurrency model defined
-- **S5** — No audit event schema
+- **S1** — ~~4 open questions not closed~~ All 4 resolved: OQ1 (isolation tiers), OQ2 (algorithm registry), OQ3 (entropy floor), OQ4 (recovery convergence)
+- **S2** — ~~No RFC 2119 conformance clause~~ Added to all 6 spec docs (5.1)
+- **S3** — ~~No version negotiation protocol~~ HELLO/VERSION_MISMATCH defined in federation.md §5.6 (5.8)
+- **S4** — ~~No concurrency model defined~~ Per-channel serialization + Sg atomicity in runtime-interface.md §4.9 (5.4)
+- **S5** — ~~No audit event schema~~ 14 event types + 6 redaction rules in runtime-interface.md §9.6 (5.6)
 
 ---
 
@@ -328,13 +340,13 @@ Scopes: `core`, `runtime`, `agent`, `storage`, `federation`, `observability`, `c
 ### Test Organization
 
 ```
-tests/unit/test_<module>.py          — one file per mfp/ module (591 tests)
-tests/integration/test_<concern>.py  — cross-module integration (191 tests)
+tests/unit/test_<module>.py          — one file per mfp/ module (614 tests)
+tests/integration/test_<concern>.py  — cross-module integration (192 tests)
 tests/e2e/test_<scenario>.py         — full lifecycle scenarios (42 tests)
 tests/benchmark/test_<target>.py     — performance measurements (11 tests)
 ```
 
-New test files added in Phases 1–4:
+New test files added in Phases 1–5:
 - `tests/e2e/test_persistence_e2e.py` — 8 tests (recovery, continuity, migration)
 - `tests/e2e/test_federation_live_e2e.py` — 7 tests (bootstrap, wire, cross-runtime send)
 - `tests/benchmark/test_persistence_benchmark.py` — 4 tests (WAL, encryption overhead)
@@ -351,10 +363,12 @@ New test files added in Phases 1–4:
 - **Library-first** — `server.py` composes the library. The library is the product.
 - **Frame cache** (P3.2) — LRU for cross-runtime frames only.
 - **Circuit breakers** — per-bilateral-channel and on storage operations.
-- **No sandboxing** — agents are trusted Python callables. Spec isolation I1-I6 not enforced at process level.
+- **No sandboxing** — agents are trusted Python callables. Spec isolation I1-I6 not enforced at process level. Pymfp 1.0 targets Level 1 isolation.
 - **Deduplication wired** — `DeduplicationTracker` records message IDs in `send()`, clears on `close_channel()`.
 - **Federation path** — cross-runtime channels detected in `send()`, routed through TRANSIT stage producing wire bytes. Both deterministic and ceremonial bootstrap supported.
+- **Per-channel ordering** — `_channel_locks` dict ensures per-channel serialization (MUST per spec). `_sg_lock` ensures Sg atomicity. Lock order: channel lock first, then Sg lock.
+- **Algorithm negotiation** — `negotiate_algorithm()` selects best common algorithm between runtimes. `supported_algorithms` in RuntimeConfig, `encoding_algorithm` stored per BilateralChannel.
 
 ---
 
-*MFP Seed Context — Akil Abderrahim and Claude Opus 4.6 — updated 2026-03-25 after Phase 4 completion*
+*MFP Seed Context — Akil Abderrahim and Claude Opus 4.6 — updated 2026-03-25 after Phase 5 completion*
