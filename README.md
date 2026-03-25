@@ -155,9 +155,9 @@ pytest --cov=mfp --cov-report=term-missing
 
 **Version:** 1.0.0 (Stable)
 
-All 7 implementation phases complete. Full single-runtime pipeline, persistence (SQLite), federation (TCP bilateral channels), async support, per-channel message ordering, audit events with redaction, and sliding window rate limiting. See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full changelog.
+Full single-runtime pipeline, persistence (SQLite), federation (TCP bilateral channels), async support, per-channel message ordering, audit events with redaction, and sliding window rate limiting.
 
-**Test Coverage:** 813 tests passing (591 unit, 191 integration, 27 E2E, 4 benchmark)
+**Test Coverage:** 860 tests passing
 
 ## License
 
@@ -169,4 +169,4 @@ Apache License 2.0 — see [LICENSE](LICENSE) for details.
 
 ## Credits
 
-**MFP Python Implementation** — authored by Akil Abderrahim and Claude Sonnet 4.5
+**MFP Python Implementation** — authored by Akil Abderrahim and Claude Opus 4.6
