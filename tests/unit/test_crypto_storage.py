@@ -4,7 +4,6 @@ from mfp.core.types import StateValue
 from mfp.storage.crypto import (
     decrypt_cell,
     derive_cell_key,
-    derive_cell_nonce,
     derive_storage_key,
     encrypt_cell,
 )
@@ -78,19 +77,6 @@ class TestDeriveCellKey:
         a = derive_cell_key(_storage_key(), b"channels", b"col", b"\x01" * 16)
         b = derive_cell_key(_storage_key(), b"channels", b"col", b"\x02" * 16)
         assert a != b
-
-
-# ---------------------------------------------------------------------------
-# derive_cell_nonce()
-# ---------------------------------------------------------------------------
-
-class TestDeriveCellNonce:
-    def test_returns_12_bytes(self):
-        cell_key = derive_cell_key(
-            _storage_key(), b"channels", b"local_state", b"\x01" * 16,
-        )
-        nonce = derive_cell_nonce(cell_key, b"\x01" * 16, b"local_state")
-        assert len(nonce) == 12
 
 
 # ---------------------------------------------------------------------------

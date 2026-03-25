@@ -21,6 +21,7 @@ from mfp.core.types import (
     BilateralState,
     ChannelId,
     ChannelState,
+    FederationError,
     Frame,
     RuntimeId,
     StateValue,
@@ -157,6 +158,32 @@ class CrossRuntimeChannel:
 
 
 # ---------------------------------------------------------------------------
+# Algorithm Negotiation — spec.md §6.8
+# ---------------------------------------------------------------------------
+
+def negotiate_algorithm(
+    local_supported: tuple[bytes, ...],
+    peer_supported: tuple[bytes, ...],
+) -> bytes:
+    """Select encoding algorithm from intersection of supported lists.
+
+    Returns the first algorithm from local_supported that also appears
+    in peer_supported. Raises FederationError if no common algorithm.
+
+    Maps to: spec.md §6.8
+    """
+    peer_set = set(peer_supported)
+    for alg in local_supported:
+        if alg in peer_set:
+            return alg
+    raise FederationError(
+        f"No common encoding algorithm: "
+        f"local={[a.decode() for a in local_supported]}, "
+        f"peer={[a.decode() for a in peer_supported]}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Bilateral Channel Registry
 # ---------------------------------------------------------------------------
 
@@ -180,6 +207,7 @@ class BilateralChannel:
     local_runtime: RuntimeId
     peer_runtime: RuntimeId
     state: BilateralState
+    encoding_algorithm: bytes = b"aes-256-gcm"
     status: str = "active"  # active, recovery, suspended
     pending: PendingAdvance | None = None
     cross_runtime_channels: list[CrossRuntimeChannel] = field(

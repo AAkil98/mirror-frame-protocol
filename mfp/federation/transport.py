@@ -113,6 +113,8 @@ class TransportServer:
         self._handler = message_handler
         self._server: asyncio.AbstractServer | None = None
         self._connections: list[asyncio.Task] = []
+        self._connection_timestamps: list[float] = []
+        self._logger = logger
 
     async def start(self) -> None:
         """Start listening for connections."""
@@ -146,7 +148,27 @@ class TransportServer:
         writer: asyncio.StreamWriter,
     ) -> None:
         """Handle an incoming bilateral connection."""
+        import time
+
         peer = writer.get_extra_info("peername", "unknown")
+
+        # Sliding window rate limiter
+        now = time.time()
+        self._connection_timestamps = [
+            t for t in self._connection_timestamps if now - t < 1.0
+        ]
+        if len(self._connection_timestamps) >= self._config.max_connection_rate:
+            self._logger.warning(
+                f"Connection rate limit exceeded ({self._config.max_connection_rate}/s), "
+                f"rejecting connection from {peer}"
+            )
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return
+        self._connection_timestamps.append(now)
 
         # Check max_connections limit
         if len(self._connections) >= self._config.max_connections:

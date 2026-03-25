@@ -3,6 +3,7 @@
 from mfp.observability.health import HealthChecker, HealthCheckResult, HealthStatus
 from mfp.observability.http_server import HealthHTTPServer, HealthServerConfig
 from mfp.observability.logging import (
+    AuditEventType,
     LogContext,
     get_logger,
     log_audit_event,
@@ -18,6 +19,7 @@ from mfp.observability.metrics import (
 
 __all__ = [
     # Logging
+    "AuditEventType",
     "LogContext",
     "get_logger",
     "log_audit_event",

@@ -200,6 +200,44 @@ MFP defines three trust boundaries:
 
 ---
 
+## Trust Model — Isolation Tiers
+
+The MFP specification defines three isolation tiers (resolved in Phase 5, OQ1):
+
+### Level 1 (MUST) — Structural Isolation
+
+**This is what pymfp 1.0 implements.**
+
+Agents cannot read ratchet state, forge frames, or access other agents' channels. The runtime controls the call site and structurally enforces isolation properties I1 (total mediation) and I6 (deterministic identity).
+
+**What IS guaranteed:**
+- Agents interact only via `mfp_send`, `mfp_channels`, `mfp_status`
+- Frame validation, encoding/decoding are invisible to agents
+- Agent identity is assigned by the runtime and unforgeable via the API
+- Ratchet state, encoding keys, and frame data are never exposed through any API
+
+**What IS NOT guaranteed:**
+- Memory isolation — agents are Python callables in the same process and can read process memory
+- Filesystem isolation — agents can access the filesystem unless externally sandboxed
+- Network isolation — agents can open network connections unless externally restricted
+- Process isolation — a malicious agent can interfere with the runtime process
+
+**Recommendation:** For untrusted agents, deploy with OS-level isolation (subprocess, container) or use remote LLM API agents (which have no local execution context).
+
+### Level 2 (SHOULD) — OS-Level Isolation
+
+Not yet implemented. Future subprocess agent mode will enforce I1–I6 at the OS level:
+- Each agent runs in a separate Python subprocess
+- Communication via Unix domain socket or pipe
+- Agent crash does not affect the runtime
+- Memory, filesystem, and network isolation enforced by the OS
+
+### Level 3 (MAY) — Enhanced Operational Security
+
+Recommended properties: timing isolation (I7), resource limits (I8), audit logging (I9). pymfp 1.0 implements I9 (audit logging) but not I7 or I8 at the process level.
+
+---
+
 ## Cryptographic Primitives
 
 MFP relies on standard, well-vetted algorithms:

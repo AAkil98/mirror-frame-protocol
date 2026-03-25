@@ -48,3 +48,26 @@ def mfp_status(handle: AgentHandle) -> AgentStatus:
     Maps to: runtime-interface.md §3.3.
     """
     return handle.status()
+
+
+# ---------------------------------------------------------------------------
+# Async variants
+# ---------------------------------------------------------------------------
+
+async def mfp_send_async(
+    handle: AgentHandle,
+    channel_id: ChannelId,
+    payload: bytes,
+) -> Receipt:
+    """Async variant of mfp_send. Uses Runtime.send_async()."""
+    return await handle.send_async(channel_id, payload)
+
+
+async def mfp_channels_async(handle: AgentHandle) -> list[ChannelInfo]:
+    """Async variant of mfp_channels. Channels query is synchronous internally."""
+    return handle.channels()
+
+
+async def mfp_status_async(handle: AgentHandle) -> AgentStatus:
+    """Async variant of mfp_status. Status query is synchronous internally."""
+    return handle.status()

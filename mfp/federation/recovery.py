@@ -113,14 +113,18 @@ class RecoveryState:
     local_step: int = 0
     peer_step: int = 0
     diagnosis: Diagnosis | None = None
+    started_at: float = 0.0
 
 
 def begin_recovery(bilateral_id: bytes, local_step: int) -> RecoveryState:
     """Enter recovery mode for a bilateral channel (Phase 1 — DETECT)."""
+    import time
+
     return RecoveryState(
         bilateral_id=bilateral_id,
         phase=RecoveryPhase.DETECT,
         local_step=local_step,
+        started_at=time.time(),
     )
 
 
@@ -134,6 +138,13 @@ def process_negotiation(
 
     Updates recovery state with diagnosis.
     """
+    import time
+
+    # Timeout enforcement: escalate if recovery has exceeded timeout_seconds
+    if recovery.started_at > 0 and time.time() - recovery.started_at > config.timeout_seconds:
+        recovery.phase = RecoveryPhase.ESCALATED
+        return recovery
+
     local_hash = compute_state_hash(local_state)
     diagnosis = diagnose_divergence(
         local_step=local_state.step,

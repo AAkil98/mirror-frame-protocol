@@ -115,9 +115,9 @@ def validate_channel_id(channel_id: bytes) -> None:
             f"Channel ID must be bytes, got {type(channel_id).__name__}"
         )
 
-    if len(channel_id) != 32:
+    if len(channel_id) != 16:
         raise ValidationError(
-            f"Channel ID must be 32 bytes, got {len(channel_id)} bytes"
+            f"Channel ID must be 16 bytes, got {len(channel_id)} bytes"
         )
 
 

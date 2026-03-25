@@ -9,7 +9,7 @@ This is the reference Python implementation of [MFP](https://github.com/Madahub-
 ## Features
 
 - **Symmetric design** — no client/server distinction, all agents are peers
-- **End-to-end encryption** — ChaCha20-Poly1305 AEAD with X25519 key exchange
+- **End-to-end encryption** — AES-256-GCM AEAD with HMAC-SHA-256 key derivation
 - **Federation-ready** — bilateral channels, recovery protocols, TCP transport
 - **Production hardening** — circuit breakers, timeouts, health checks, metrics
 - **High performance** — Merkle tree for O(log N) global state updates
@@ -43,32 +43,28 @@ config = RuntimeConfig()
 runtime = Runtime(config)
 
 # Define two simple agent callables
-def alice(channel_id, message):
-    print(f"Alice received: {message.decode()}")
-    return {"status": "ok"}
+# Each receives a DeliveredMessage and returns None
+def alice(msg):
+    print(f"Alice received: {msg.payload.decode()}")
 
-def bob(channel_id, message):
-    print(f"Bob received: {message.decode()}")
-    return {"status": "ok"}
+def bob(msg):
+    print(f"Bob received: {msg.payload.decode()}")
 
 # Bind agents to the runtime
 alice_handle = bind(runtime, alice)
 bob_handle = bind(runtime, bob)
 
-# Establish a channel between them
-alice_handle.establish_channel(bob_handle.agent_id, symmetric_key=None)
+# Establish a channel between them (Layer 2 / admin operation)
+channel_id = runtime.establish_channel(alice_handle.agent_id, bob_handle.agent_id)
 
 # Send a message from Alice to Bob
-channels = mfp_channels(alice_handle)
-channel_id = channels[0].channel_id
-
 receipt = mfp_send(
     alice_handle,
     channel_id=channel_id,
-    plaintext=b"Hello from Alice!"
+    payload=b"Hello from Alice!",
 )
 
-print(f"Message sent, receipt: {receipt.message_id.hex()[:16]}...")
+print(f"Message sent, receipt step: {receipt.step}")
 
 # Shutdown
 runtime.shutdown()
@@ -157,13 +153,9 @@ pytest --cov=mfp --cov-report=term-missing
 
 ## Project Status
 
-**Version:** 0.4.0 (Production Ready)
+**Version:** 1.0.0 (Stable)
 
-All implementation phases complete including production hardening:
-- ✅ P0: Critical Security
-- ✅ P1: Operational Robustness (logging, health checks, metrics, limits)
-- ✅ P2: Performance Optimization (Merkle tree, circuit breakers, timeouts, pooling)
-- ✅ P3: Advanced Hardening (frame caching, key rotation, deduplication)
+All 7 implementation phases complete. Full single-runtime pipeline, persistence (SQLite), federation (TCP bilateral channels), async support, per-channel message ordering, audit events with redaction, and sliding window rate limiting. See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full changelog.
 
 **Test Coverage:** 813 tests passing (591 unit, 191 integration, 27 E2E, 4 benchmark)
 

@@ -471,20 +471,13 @@ class TestRateLimiting:
         b = rt.bind_agent(noop_agent)
         ch = rt.establish_channel(a, b)
 
-        # Send up to the limit (rate check is > max_rate, so send 1,2,3 OK, 4th triggers)
+        # Sliding window: max 3 messages per 1-second window
         for i in range(3):
-            rt.send(a, ch, f"msg {i}".encode())
+            rt.send(a, ch, f"msg {i}".encode())  # window fills to 3
 
-        # Next send should trigger rate limit (message_count becomes 3, then
-        # check_rate_limit(3, 3) returns False because 3 > 3 is False.
-        # After send #3 completes, message_count=3. The 4th send checks
-        # check_rate_limit(3, 3) -> 3 > 3 = False.
-        # After send #4 completes, message_count=4. The 5th send checks
-        # check_rate_limit(4, 3) -> 4 > 3 = True -> quarantine.
-        rt.send(a, ch, b"msg 3")  # 4th message OK
-
+        # 4th send in same window → exceeds rate → quarantine
         with pytest.raises(AgentError) as exc:
-            rt.send(a, ch, b"msg 4")  # 5th triggers quarantine
+            rt.send(a, ch, b"msg 3")
         assert exc.value.code == AgentErrorCode.QUARANTINED
 
         assert rt.get_status(a).state == AgentState.QUARANTINED

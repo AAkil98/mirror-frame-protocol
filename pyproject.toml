@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pymfp"
-version = "0.1.0"
+version = "1.0.0"
 description = "Mirror Frame Protocol — symmetric frame envelope for LLM agent communication"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["llm", "agents", "protocol", "communication", "e2ee"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -48,9 +48,15 @@ Repository = "https://github.com/Madahub-dev/MFP"
 [tool.setuptools]
 packages = ["mfp", "mfp.core", "mfp.runtime", "mfp.agent", "mfp.storage", "mfp.federation", "mfp.config", "mfp.observability"]
 
+[tool.setuptools.package-data]
+mfp = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "benchmark: performance benchmark tests",
+]

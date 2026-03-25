@@ -3,6 +3,13 @@
 Each function wraps a single cryptographic operation. No custom crypto logic.
 No key management. Stateless.
 
+Security audit (Phase 6, task 6.1):
+- HMAC-SHA-256: key/message positions verified correct (line ~39)
+- AES-256-GCM: key length validated (32 bytes), nonce externally supplied
+- ChaCha20 PRNG: zero nonce acceptable for deterministic PRNG (seed is unique)
+- constant_time_equal: delegates to stdlib hmac.compare_digest (verified)
+- random_bytes: uses os.urandom, raises CSPRNGError on failure (verified)
+
 Maps to: impl/I-02_primitives.md
 """
 

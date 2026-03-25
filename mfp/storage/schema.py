@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # ---------------------------------------------------------------------------
 # DDL
@@ -113,19 +113,48 @@ def set_pragma(conn: sqlite3.Connection, wal_mode: bool = True) -> None:
 # Migration
 # ---------------------------------------------------------------------------
 
-# Future migrations registered here: version -> callable
-_MIGRATIONS: dict[int, callable] = {}
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """Migration 1 -> 2: no-op proving the framework works."""
+    conn.execute("UPDATE runtime_meta SET schema_version = 2")
 
 
-def migrate(conn: sqlite3.Connection, current: int, target: int) -> None:
+# Registered migrations: source version -> callable that upgrades to source+1
+_MIGRATIONS: dict[int, callable] = {
+    1: _migrate_v2,
+}
+
+
+def migrate(conn: sqlite3.Connection, current: int | None = None, target: int | None = None) -> None:
     """Apply migrations from current to target version.
 
     Each migration runs in its own transaction.
+
+    Parameters
+    ----------
+    conn:
+        Open SQLite connection with a populated runtime_meta row.
+    current:
+        Starting schema version.  Read from runtime_meta when *None*.
+    target:
+        Desired schema version.  Defaults to ``SCHEMA_VERSION`` when *None*.
     """
+    if current is None:
+        current = get_schema_version(conn)
+        if current is None:
+            raise ValueError("Cannot migrate: runtime_meta is empty (no schema version)")
+
+    if target is None:
+        target = SCHEMA_VERSION
+
+    if current >= target:
+        return  # already up-to-date
+
     for version in range(current + 1, target + 1):
-        migration_fn = _MIGRATIONS.get(version)
+        migration_fn = _MIGRATIONS.get(version - 1)
         if migration_fn is None:
-            raise ValueError(f"No migration for version {version}")
+            raise ValueError(
+                f"No migration registered from version {version - 1} to {version}"
+            )
         migration_fn(conn)
         conn.execute(
             "UPDATE runtime_meta SET schema_version = ?",
