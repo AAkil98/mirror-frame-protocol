@@ -28,8 +28,10 @@ from mfp.core.types import (
     ChannelStatus,
     FrameValidationError,
     GlobalState,
+    BilateralState,
     PROTOCOL_VERSION,
     Receipt,
+    RuntimeId,
     StateValue,
     DEFAULT_FRAME_DEPTH,
 )
@@ -47,6 +49,14 @@ from mfp.runtime.pipeline import (
     AgentCallable,
     RuntimeConfig,
     process_message,
+)
+from mfp.federation.bilateral import (
+    BilateralChannel,
+    CrossRuntimeChannel,
+    bootstrap_deterministic,
+    bootstrap_ceremonial,
+    advance_bilateral_state,
+    derive_bilateral_id,
 )
 from mfp.observability.logging import LogContext, get_logger, log_audit_event
 from mfp.observability.metrics import get_metrics_collector
@@ -104,6 +114,10 @@ class Runtime:
         self._agent_counter: int = 0
         self._deduplication = DeduplicationTracker()
         self._logger = get_logger(__name__)
+
+        # Federation
+        self._bilateral_channels: dict[bytes, BilateralChannel] = {}
+        self._cross_runtime_channels: dict[bytes, CrossRuntimeChannel] = {}
 
         # Persistence (None = in-memory only)
         self._storage: StorageEngine | None = None
@@ -163,6 +177,8 @@ class Runtime:
         rt._agent_counter = result.meta.agent_counter
         rt._deduplication = DeduplicationTracker()
         rt._logger = get_logger(__name__)
+        rt._bilateral_channels = {}
+        rt._cross_runtime_channels = {}
         rt._storage = storage
 
         # Reconstruct channels
@@ -609,6 +625,168 @@ class Runtime:
             self._storage.restore_channel(channel_id.value)
 
     # ------------------------------------------------------------------
+    # Federation (Layer 2)
+    # ------------------------------------------------------------------
+
+    @property
+    def runtime_id(self) -> RuntimeId:
+        """This runtime's identity as a RuntimeId for federation."""
+        return RuntimeId(self._identity)
+
+    def bootstrap_bilateral_deterministic(
+        self, peer_runtime_id: RuntimeId,
+    ) -> BilateralChannel:
+        """Bootstrap a bilateral channel using deterministic derivation.
+
+        Both runtimes independently compute identical initial state
+        from their sorted identities. No out-of-band exchange needed.
+
+        Maps to: federation.md §3 (deterministic bootstrap).
+        """
+        bid = derive_bilateral_id(self.runtime_id, peer_runtime_id)
+        if bid in self._bilateral_channels:
+            return self._bilateral_channels[bid]
+
+        if len(self._bilateral_channels) >= self._config.max_bilateral_channels:
+            raise AgentError(
+                AgentErrorCode.RESOURCE_LIMIT_EXCEEDED,
+                "Maximum bilateral channel limit reached",
+            )
+
+        state = bootstrap_deterministic(self.runtime_id, peer_runtime_id)
+        bc = BilateralChannel(
+            bilateral_id=bid,
+            local_runtime=self.runtime_id,
+            peer_runtime=peer_runtime_id,
+            state=state,
+        )
+        self._bilateral_channels[bid] = bc
+
+        if self._storage:
+            from mfp.storage.engine import BilateralRow
+            import time
+            self._storage.save_bilateral(BilateralRow(
+                bilateral_id=bid,
+                runtime_id_local=self._identity.data,
+                runtime_id_peer=peer_runtime_id.value.data,
+                ratchet_state=state.ratchet_state.data,
+                shared_prng_seed=state.shared_prng_seed.data,
+                step=state.step,
+                status="active",
+                created_at=int(time.time()),
+                updated_at=int(time.time()),
+            ))
+
+        self._logger.info(
+            f"Bilateral channel bootstrapped (deterministic) with peer "
+            f"{peer_runtime_id.value.data.hex()[:8]}",
+        )
+        return bc
+
+    def bootstrap_bilateral_ceremonial(
+        self,
+        peer_runtime_id: RuntimeId,
+        shared_secret: bytes,
+    ) -> BilateralChannel:
+        """Bootstrap a bilateral channel using DH shared secret.
+
+        Requires out-of-band key exchange. Provides initial confidentiality.
+
+        Maps to: federation.md §4 (trust ceremony).
+        """
+        bid = derive_bilateral_id(self.runtime_id, peer_runtime_id)
+        if bid in self._bilateral_channels:
+            return self._bilateral_channels[bid]
+
+        if len(self._bilateral_channels) >= self._config.max_bilateral_channels:
+            raise AgentError(
+                AgentErrorCode.RESOURCE_LIMIT_EXCEEDED,
+                "Maximum bilateral channel limit reached",
+            )
+
+        state = bootstrap_ceremonial(self.runtime_id, peer_runtime_id, shared_secret)
+        bc = BilateralChannel(
+            bilateral_id=bid,
+            local_runtime=self.runtime_id,
+            peer_runtime=peer_runtime_id,
+            state=state,
+        )
+        self._bilateral_channels[bid] = bc
+
+        if self._storage:
+            from mfp.storage.engine import BilateralRow
+            import time
+            self._storage.save_bilateral(BilateralRow(
+                bilateral_id=bid,
+                runtime_id_local=self._identity.data,
+                runtime_id_peer=peer_runtime_id.value.data,
+                ratchet_state=state.ratchet_state.data,
+                shared_prng_seed=state.shared_prng_seed.data,
+                step=state.step,
+                status="active",
+                created_at=int(time.time()),
+                updated_at=int(time.time()),
+            ))
+
+        self._logger.info(
+            f"Bilateral channel bootstrapped (ceremonial) with peer "
+            f"{peer_runtime_id.value.data.hex()[:8]}",
+        )
+        return bc
+
+    def establish_cross_runtime_channel(
+        self,
+        local_agent: AgentId,
+        remote_agent_id: bytes,
+        bilateral_id: bytes,
+        depth: int = DEFAULT_FRAME_DEPTH,
+    ) -> ChannelId:
+        """Establish a channel that spans two runtimes.
+
+        The local agent must be ACTIVE. The remote agent is identified
+        by raw bytes (its AgentId lives on the peer runtime).
+
+        Maps to: federation.md §6.
+        """
+        rec = self._lookup_agent(local_agent)
+        if rec.state != AgentState.ACTIVE and rec.state != AgentState.BOUND:
+            raise AgentError(AgentErrorCode.UNBOUND, "Local agent not available")
+
+        bc = self._bilateral_channels.get(bilateral_id)
+        if bc is None:
+            raise AgentError(
+                AgentErrorCode.INVALID_CHANNEL,
+                "Bilateral channel not found",
+            )
+
+        from mfp.core.primitives import random_id
+        ch_id = ChannelId(random_id(16))
+        crc = CrossRuntimeChannel(
+            channel_id=ch_id,
+            local_agent_id=local_agent.value,
+            remote_agent_id=remote_agent_id,
+            bilateral_id=bilateral_id,
+            state=ChannelState(
+                local_state=bc.state.ratchet_state,
+                step=bc.state.step,
+            ),
+            depth=depth,
+        )
+        self._cross_runtime_channels[ch_id.value] = crc
+        bc.cross_runtime_channels.append(crc)
+
+        # Activate agent if BOUND
+        if rec.state == AgentState.BOUND:
+            rec.state = AgentState.ACTIVE
+            if self._storage:
+                self._storage.update_agent_state(local_agent.value, "active")
+
+        self._logger.info(
+            f"Cross-runtime channel established: {ch_id.value.hex()[:8]}",
+        )
+        return ch_id
+
+    # ------------------------------------------------------------------
     # Persistence migration
     # ------------------------------------------------------------------
 
@@ -701,6 +879,11 @@ class Runtime:
         if check_rate_limit(sender_rec.message_count, self._config.max_message_rate):
             self.quarantine_agent(sender, "Rate limit exceeded")
             raise AgentError(AgentErrorCode.QUARANTINED, "Rate limit exceeded")
+
+        # Cross-runtime path
+        crc = self._cross_runtime_channels.get(channel_id.value)
+        if crc is not None:
+            return self._send_cross_runtime(sender, channel_id, payload, crc, correlation_id, context)
 
         channel = self._lookup_channel(channel_id)
 
@@ -802,6 +985,88 @@ class Runtime:
         metrics.observe_message_size(len(payload))
 
         return receipt
+
+    def _send_cross_runtime(
+        self,
+        sender: AgentId,
+        channel_id: ChannelId,
+        payload: bytes,
+        crc: CrossRuntimeChannel,
+        correlation_id: str,
+        context: LogContext,
+    ) -> Receipt:
+        """Process a cross-runtime message: ACCEPT→FRAME→ENCODE→VALIDATE→TRANSIT.
+
+        Produces wire bytes for transport. Does NOT deliver locally.
+        The wire bytes are stored in self._pending_wire_messages for the
+        transport layer to pick up, or returned via receipt metadata.
+        """
+        from mfp.runtime.pipeline import process_cross_runtime_outbound
+
+        bc = self._bilateral_channels.get(crc.bilateral_id)
+        if bc is None:
+            raise AgentError(AgentErrorCode.INVALID_CHANNEL, "Bilateral channel not found")
+
+        result = process_cross_runtime_outbound(
+            sender=sender,
+            channel_id=channel_id,
+            payload=payload,
+            bilateral_state=bc.state,
+            depth=crc.depth,
+            config=self._config,
+            sender_runtime=self._identity.data[:16],
+            correlation_id=correlation_id,
+        )
+
+        # Advance bilateral state
+        bc.state = result.new_bilateral_state
+        bc.increment_message_count()
+
+        # Update cross-runtime channel state to track step
+        crc.state = ChannelState(
+            local_state=result.new_bilateral_state.ratchet_state,
+            step=result.new_bilateral_state.step,
+        )
+
+        # Persist
+        if self._storage:
+            try:
+                from mfp.storage.engine import BilateralRow
+                import time
+                self._storage.save_bilateral(BilateralRow(
+                    bilateral_id=bc.bilateral_id,
+                    runtime_id_local=self._identity.data,
+                    runtime_id_peer=bc.peer_runtime.value.data,
+                    ratchet_state=bc.state.ratchet_state.data,
+                    shared_prng_seed=bc.state.shared_prng_seed.data,
+                    step=bc.state.step,
+                    status="active",
+                    created_at=int(time.time()),
+                    updated_at=int(time.time()),
+                ))
+            except Exception as e:
+                self._logger.error(
+                    f"Storage write failed for bilateral state: {e}",
+                    context=context,
+                )
+
+        # Store wire bytes for transport pickup
+        if not hasattr(self, '_pending_wire_messages'):
+            self._pending_wire_messages: list[tuple[bytes, bytes]] = []
+        self._pending_wire_messages.append(
+            (bc.peer_runtime.value.data, result.wire_bytes)
+        )
+
+        self._logger.info(
+            f"Cross-runtime message prepared for peer "
+            f"{bc.peer_runtime.value.data.hex()[:8]}",
+            context=context,
+        )
+
+        sender_rec = self._lookup_agent(sender)
+        sender_rec.message_count += 1
+
+        return result.receipt
 
     def check_agent_state(self, agent_id: AgentId) -> AgentState:
         """Return the current state of an agent.

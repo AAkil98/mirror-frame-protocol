@@ -14,18 +14,25 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from mfp.core.encoding import build_encoding_context, decode, encode
-from mfp.core.frame import assemble_message, sample_frame, validate_frame
+from mfp.core.frame import (
+    assemble_message,
+    sample_frame,
+    sample_frame_cross_runtime,
+    validate_frame,
+)
 from mfp.core.primitives import random_id
 from mfp.core.ratchet import advance
 from mfp.core.types import (
     AgentError,
     AgentErrorCode,
     AgentId,
+    BilateralState,
     Channel,
     ChannelId,
     ChannelStatus,
     DecodeError,
     DeliveredMessage,
+    EnvelopeHeader,
     Frame,
     FrameValidationError,
     GlobalState,
@@ -331,4 +338,118 @@ def process_message(
         delivered=delivered,
         new_local_state=new_local,
         frame=frame,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cross-Runtime Pipeline
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class CrossRuntimeResult:
+    """Result of cross-runtime outbound pipeline (ACCEPT→FRAME→ENCODE→TRANSIT)."""
+    receipt: Receipt
+    wire_bytes: bytes
+    header: EnvelopeHeader
+    frame: Frame
+    new_bilateral_state: BilateralState
+
+
+def transit_stage(
+    protocol_msg: ProtocolMessage,
+    channel_id: ChannelId,
+    step: int,
+    frame_depth: int,
+    sender_runtime: bytes,
+) -> tuple[EnvelopeHeader, bytes]:
+    """Stage TRANSIT: wrap a ProtocolMessage in a wire envelope for transport.
+
+    Maps to: federation.md §6 (TRANSIT stage).
+    """
+    from mfp.federation.wire import build_envelope_header, assemble_wire_message
+
+    header = build_envelope_header(
+        channel_id=channel_id,
+        step=step,
+        frame_depth=frame_depth,
+        payload_len=len(protocol_msg.encoded_payload),
+        sender_runtime=sender_runtime,
+    )
+    wire_bytes = assemble_wire_message(header, protocol_msg)
+    return header, wire_bytes
+
+
+def process_cross_runtime_outbound(
+    sender: AgentId,
+    channel_id: ChannelId,
+    payload: bytes,
+    bilateral_state: BilateralState,
+    depth: int,
+    config: RuntimeConfig,
+    sender_runtime: bytes,
+    correlation_id: str = "",
+) -> CrossRuntimeResult:
+    """Outbound cross-runtime pipeline: ACCEPT→FRAME→ENCODE→VALIDATE→TRANSIT.
+
+    No DECODE or DELIVER — the peer runtime handles those.
+    Uses deterministic cross-runtime frame sampling.
+    """
+    from mfp.federation.bilateral import advance_bilateral_state
+
+    context = LogContext(
+        correlation_id=correlation_id,
+        runtime_id="",
+        operation="cross_runtime_outbound",
+    )
+
+    # Stage 1: ACCEPT (validate payload size)
+    if config.max_payload_size > 0 and len(payload) > config.max_payload_size:
+        raise AgentError(
+            AgentErrorCode.PAYLOAD_TOO_LARGE,
+            f"Payload {len(payload)} bytes exceeds limit {config.max_payload_size}",
+        )
+    message_id = MessageId(random_id(16))
+
+    # Stage 2: FRAME (cross-runtime deterministic sampling)
+    frame = sample_frame_cross_runtime(
+        local_state=bilateral_state.ratchet_state,
+        step=bilateral_state.step,
+        bilateral_ratchet_state=bilateral_state.ratchet_state,
+        shared_prng_seed=bilateral_state.shared_prng_seed,
+        depth=depth,
+    )
+
+    # Stage 3: ENCODE
+    encoding_ctx = build_encoding_context(
+        bilateral_state.ratchet_state,
+        channel_id,
+        bilateral_state.step,
+        algorithm_id=config.encoding_algorithm,
+    )
+    encoded = encode(payload, encoding_ctx)
+    protocol_msg = assemble_message(frame, encoded)
+
+    # Stage 4: VALIDATE (self-check)
+    if not validate_frame(protocol_msg.frame_open, protocol_msg.frame_close, frame):
+        raise FrameValidationError("Cross-runtime frame self-check failed")
+
+    # Stage TRANSIT: wrap in wire envelope
+    header, wire_bytes = transit_stage(
+        protocol_msg, channel_id, bilateral_state.step, depth, sender_runtime,
+    )
+
+    # Compute new bilateral state
+    new_state = advance_bilateral_state(bilateral_state, frame)
+
+    return CrossRuntimeResult(
+        receipt=Receipt(
+            message_id=message_id,
+            channel=channel_id,
+            step=bilateral_state.step,
+            correlation_id=correlation_id,
+        ),
+        wire_bytes=wire_bytes,
+        header=header,
+        frame=frame,
+        new_bilateral_state=new_state,
     )
