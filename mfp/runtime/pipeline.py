@@ -67,6 +67,7 @@ class RuntimeConfig:
     max_payload_size: int = 1_048_576  # 1 MB
     # Encoding
     encoding_algorithm: bytes = b"aes-256-gcm"
+    supported_algorithms: tuple[bytes, ...] = (b"aes-256-gcm",)
     # Resource Limits (P1.4)
     max_channels_per_agent: int = 100
     max_agents: int = 10_000
@@ -472,6 +473,7 @@ def process_cross_runtime_outbound(
     config: RuntimeConfig,
     sender_runtime: bytes,
     correlation_id: str = "",
+    encoding_algorithm: bytes | None = None,
 ) -> CrossRuntimeResult:
     """Outbound cross-runtime pipeline: ACCEPT→FRAME→ENCODE→VALIDATE→TRANSIT.
 
@@ -503,12 +505,13 @@ def process_cross_runtime_outbound(
         depth=depth,
     )
 
-    # Stage 3: ENCODE
+    # Stage 3: ENCODE (use bilateral algorithm if negotiated, else config default)
+    alg = encoding_algorithm if encoding_algorithm is not None else config.encoding_algorithm
     encoding_ctx = build_encoding_context(
         bilateral_state.ratchet_state,
         channel_id,
         bilateral_state.step,
-        algorithm_id=config.encoding_algorithm,
+        algorithm_id=alg,
     )
     encoded = encode(payload, encoding_ctx)
     protocol_msg = assemble_message(frame, encoded)

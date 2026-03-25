@@ -1248,6 +1248,7 @@ class Runtime:
             config=self._config,
             sender_runtime=self._identity.data[:16],
             correlation_id=correlation_id,
+            encoding_algorithm=bc.encoding_algorithm,
         )
 
         # Advance bilateral state
