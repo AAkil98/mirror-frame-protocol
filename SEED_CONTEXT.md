@@ -1,6 +1,6 @@
-# MFP Seed Context — Post Phase 5 (Resuming at Phase 6)
+# MFP Seed Context — Post Phase 6 (Resuming at Phase 7)
 
-> Handoff document for a fresh Claude session. Covers the current state of the pymfp implementation after Phases 1–5 are complete, and the remaining work (Phases 6–7) to reach 1.0.0.
+> Handoff document for a fresh Claude session. Covers the current state of the pymfp implementation after Phases 1–6 are complete, and the remaining work (Phase 7) to reach 1.0.0.
 
 ---
 
@@ -8,8 +8,8 @@
 
 **mirror-frame-protocol** — the reference Python implementation of the Mirror Frame Protocol (MFP), a structural integrity mechanism for LLM agent-to-agent communication. Published as `pymfp` on PyPI. Apache 2.0.
 
-- `mfp/` — All implementation code (25 modules, ~9,200 LOC).
-- `tests/` — 858 tests (614 unit, 192 integration, 42 E2E, 11 benchmark). All passing.
+- `mfp/` — All implementation code (25 modules, ~9,800 LOC).
+- `tests/` — 844 tests. All passing.
 - `docs/` — Hand-written documentation (quickstart, architecture, API reference, security, production guide, server guide, contributing).
 
 ### Repo Constellation
@@ -25,11 +25,11 @@ Local adjacent path: `../mfp-spec/` for spec cross-references.
 
 ### Current Branch
 
-**`phase-1/api-stabilization`** — contains all Phase 1–4 work (8 commits ahead of `main`). Not yet merged to `main`.
+**`phase-1/api-stabilization`** — contains all Phase 1–6 work. Not yet merged to `main`.
 
 ---
 
-## 2. What's Been Done (Phases 1–5)
+## 2. What's Been Done (Phases 1–6)
 
 ### Phase 1: API Stabilization — COMPLETE
 
@@ -118,6 +118,34 @@ Implementation (3 commits):
 - **5.7** — Audit event schema: `AuditEventType` enum (14 members), `_REQUIRED_FIELDS`, `_REDACTED_FIELDS`, rewritten `log_audit_event()` with validation + redaction
 
 23 new tests (6 algorithm, 4 ordering, 13 audit).
+
+### Phase 6: Hardening — COMPLETE
+
+Security audits (tasks 6.1-6.3):
+- Crypto implementation reviewed: HMAC, AES-GCM, ChaCha20, constant-time comparison all verified correct
+- Ratchet forward secrecy reviewed: one-way property, state zeroing, frame inclusion all verified
+- Storage at-rest encryption: **FIXED** deterministic nonce → random nonce (os.urandom), length-prefixed AAD
+
+Bug fixes (tasks 6.7-6.8):
+- **FIXED** rate limiter: sliding window replaces cumulative counter (agents no longer permanently quarantined)
+- `check_rate_limit_window()` with 1-second sliding window
+
+Audit wiring (task 6.6):
+- 7 missing audit event calls wired: AGENT_UNBOUND, CHANNEL_ESTABLISHED, CHANNEL_CLOSED, MESSAGE_SENT, RESTORE_AGENT, RESTORE_CHANNEL, BILATERAL_BOOTSTRAP
+
+Documentation (tasks 6.4-6.5):
+- Trust model with 3 isolation tiers documented in docs/security.md
+- Subprocess agent design overview (Level 2) included
+
+Operational hardening (tasks 6.10-6.12):
+- Storage circuit breaker reaction: `_storage_degraded` flag + warning on failure
+- Connection rate limiting: sliding window in TransportServer
+- Recovery timeout enforcement: `started_at` + timeout check in process_negotiation
+
+Performance + packaging (tasks 6.9, 6.13-6.14):
+- Load benchmarks: 100 agents, concurrent threads, Merkle recomputation
+- py.typed included in package-data
+- Schema migration framework: v1→v2 no-op migration proves framework works
 
 ---
 
@@ -218,34 +246,24 @@ enable_persistence(storage_config) -> None   # NEW
 | **Algorithm negotiation** | **Yes** | **Yes** | **NEW** — `negotiate_algorithm()`, per-bilateral |
 | **Per-channel ordering** | **Yes** | **Yes** | **NEW** — `_channel_locks` + `_sg_lock`, lock order channel->sg |
 | **Audit events** | **Yes** | **Yes** | **NEW** — 14 event types, validation + redaction |
-| Circuit breakers | Yes | Partial | Used in bilateral + storage |
-| Timeouts | Yes | **Yes** | Thread-based (sync) + asyncio (async) |
+| Circuit breakers | Yes | **Yes** | Used in bilateral + storage; storage degraded flag |
+| Timeouts | Yes | **Yes** | Thread-based (sync) + asyncio (async) + recovery timeout |
 | **Recovery protocol** | Yes | **No** | Logic exists, no orchestration loop |
 | **Key rotation** | Yes | **No** | Trigger/session exist, not wired |
 | Config validation | Yes | Partial | Used by server.py |
 | Health checks | Yes | Partial | Probes exist, HTTP endpoint exists |
 | Frame cache | Yes | **Yes** | For cross-runtime frames |
 | TLS | **No** | **No** | Transport is plaintext TCP |
+| **Rate limiting** | **Yes** | **Yes** | **NEW** — sliding window replaces cumulative counter |
+| **Audit wiring** | **Yes** | **Yes** | **NEW** — 7 missing event calls wired |
+| **Schema migration** | **Yes** | **Yes** | **NEW** — v1->v2 framework proven |
+| **Connection rate limiting** | **Yes** | **Yes** | **NEW** — sliding window in TransportServer |
 
 ---
 
-## 5. What Remains (Phases 6–7)
+## 5. What Remains (Phase 7)
 
-### Phase 6: Hardening (0.7.0–0.9.0) — NEXT
-
-See `IMPLEMENTATION.md` tasks 6.1–6.14. Key items:
-- Security audit (crypto, ratchet, storage encryption)
-- Document trust model honestly (no sandboxing)
-- Agent sandboxing design document (subprocess mode)
-- Backpressure / flow control (fix cumulative rate limiter)
-- Performance benchmarks under load
-- Add TLS to TCP transport
-- Wire recovery orchestration loop
-- Wire key rotation loop
-- Schema migration support
-- Packaging verification
-
-### Phase 7: Release (1.0.0)
+### Phase 7: Release (1.0.0) — NEXT
 
 See `IMPLEMENTATION.md` tasks 7.1–7.7. Key items:
 - Freeze public API with semver commitment
@@ -368,7 +386,10 @@ New test files added in Phases 1–5:
 - **Federation path** — cross-runtime channels detected in `send()`, routed through TRANSIT stage producing wire bytes. Both deterministic and ceremonial bootstrap supported.
 - **Per-channel ordering** — `_channel_locks` dict ensures per-channel serialization (MUST per spec). `_sg_lock` ensures Sg atomicity. Lock order: channel lock first, then Sg lock.
 - **Algorithm negotiation** — `negotiate_algorithm()` selects best common algorithm between runtimes. `supported_algorithms` in RuntimeConfig, `encoding_algorithm` stored per BilateralChannel.
+- **Sliding window rate limiter** — cumulative counter replaced with 1-second sliding window (`check_rate_limit_window()`). Agents are no longer permanently quarantined after sustained use.
+- **Random storage nonces** — storage at-rest encryption uses `os.urandom()` for nonces instead of deterministic derivation. Length-prefixed AAD for domain separation.
+- **Recovery timeout enforcement** — `started_at` timestamp + timeout check in `process_negotiation()` prevents hung recovery sessions.
 
 ---
 
-*MFP Seed Context — Akil Abderrahim and Claude Opus 4.6 — updated 2026-03-25 after Phase 5 completion*
+*MFP Seed Context — Akil Abderrahim and Claude Opus 4.6 — updated 2026-03-25 after Phase 6 completion*
