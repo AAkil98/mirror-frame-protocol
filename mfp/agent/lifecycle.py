@@ -51,6 +51,11 @@ class AgentHandle:
         self._require_state(AgentState.ACTIVE)
         return self._runtime.send(self._agent_id, channel_id, payload)
 
+    async def send_async(self, channel_id: ChannelId, payload: bytes) -> Receipt:
+        """Async variant of send(). Uses Runtime.send_async()."""
+        self._require_state(AgentState.ACTIVE)
+        return await self._runtime.send_async(self._agent_id, channel_id, payload)
+
     def channels(self) -> list[ChannelInfo]:
         """List channels visible to this agent. Requires ACTIVE state.
 

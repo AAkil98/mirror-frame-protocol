@@ -10,7 +10,9 @@ Maps to: impl/I-07_pipeline.md
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+import inspect
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from mfp.core.encoding import build_encoding_context, decode, encode
@@ -48,6 +50,7 @@ from mfp.storage.engine import StorageConfig
 logger = get_logger(__name__)
 
 AgentCallable = Callable[[DeliveredMessage], None]
+AsyncAgentCallable = Callable[[DeliveredMessage], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -254,6 +257,36 @@ def deliver_stage(
     return msg
 
 
+async def deliver_stage_async(
+    payload: bytes,
+    sender: AgentId,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    deliver: AsyncAgentCallable,
+    correlation_id: str = "",
+    agent_timeout_seconds: float = 30.0,
+) -> DeliveredMessage:
+    """Async variant of deliver_stage. Uses asyncio.wait_for for timeout."""
+    msg = DeliveredMessage(
+        payload=payload,
+        sender=sender,
+        channel=channel_id,
+        message_id=message_id,
+        correlation_id=correlation_id,
+    )
+    try:
+        await asyncio.wait_for(
+            deliver(msg),
+            timeout=agent_timeout_seconds,
+        )
+    except asyncio.TimeoutError:
+        raise AgentError(
+            AgentErrorCode.TIMEOUT,
+            f"Async agent callable exceeded timeout of {agent_timeout_seconds}s",
+        )
+    return msg
+
+
 # ---------------------------------------------------------------------------
 # Full Pipeline
 # ---------------------------------------------------------------------------
@@ -327,6 +360,57 @@ def process_message(
     new_local = advance(channel.state.local_state, frame)
 
     logger.debug("Pipeline completed", context=context)
+
+    return PipelineResult(
+        receipt=Receipt(
+            message_id=message_id,
+            channel=channel.channel_id,
+            step=channel.state.step,
+            correlation_id=correlation_id,
+        ),
+        delivered=delivered,
+        new_local_state=new_local,
+        frame=frame,
+    )
+
+
+async def process_message_async(
+    sender: AgentId,
+    channel: Channel,
+    payload: bytes,
+    global_state: GlobalState,
+    config: RuntimeConfig,
+    deliver: AsyncAgentCallable,
+    correlation_id: str = "",
+) -> PipelineResult:
+    """Async variant of process_message.
+
+    Stages 1-5 are synchronous (CPU-bound crypto).
+    Stage 6 (DELIVER) uses async agent callable with asyncio timeout.
+    """
+    context = LogContext(
+        correlation_id=correlation_id,
+        runtime_id="",
+        agent_id=sender.value.hex()[:8],
+        channel_id=channel.channel_id.value.hex()[:8],
+        operation="pipeline_async",
+    )
+
+    # Stages 1-5: identical to sync pipeline
+    message_id = accept(sender, channel, payload, config)
+    frame = frame_stage(channel, global_state)
+    protocol_msg = encode_stage(channel, payload, frame, config)
+    validate_stage(protocol_msg, frame)
+    decoded = decode_stage(protocol_msg, channel, config)
+
+    # Stage 6: DELIVER (async)
+    delivered = await deliver_stage_async(
+        decoded, sender, channel.channel_id, message_id,
+        deliver, correlation_id,
+        agent_timeout_seconds=config.agent_timeout_seconds,
+    )
+
+    new_local = advance(channel.state.local_state, frame)
 
     return PipelineResult(
         receipt=Receipt(

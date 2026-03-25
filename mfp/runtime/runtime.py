@@ -94,7 +94,8 @@ class AgentRecord:
     """
     agent_id: AgentId
     state: AgentState
-    callable: AgentCallable
+    callable: AgentCallable  # AgentCallable or AsyncAgentCallable
+    is_async: bool = False
     channels: set[bytes] = field(default_factory=set)
     message_count: int = 0
     quarantine_reason: str = ""
@@ -389,10 +390,12 @@ class Runtime:
         """Bind a new agent to the runtime.
 
         Creates an AgentRecord in BOUND state. The agent becomes ACTIVE
-        when its first channel is established.
+        when its first channel is established. Accepts both sync and async callables.
 
         Maps to: I-06 §7.1.
         """
+        import inspect
+
         # Check max_agents limit
         if len(self._agents) >= self._config.max_agents:
             raise AgentError(
@@ -405,6 +408,7 @@ class Runtime:
             agent_id=agent_id,
             state=AgentState.BOUND,
             callable=agent_callable,
+            is_async=inspect.iscoroutinefunction(agent_callable),
         )
         self._agents[agent_id.value] = record
 
@@ -1116,6 +1120,103 @@ class Runtime:
         metrics.observe_message_size(len(payload))
 
         return receipt
+
+    async def send_async(
+        self,
+        sender: AgentId,
+        channel_id: ChannelId,
+        payload: bytes,
+    ) -> Receipt:
+        """Async variant of send(). Uses async pipeline for async agent callables.
+
+        For sync callables, delegates to the sync pipeline.
+        For async callables, uses process_message_async with asyncio timeout.
+        """
+        from mfp.core.primitives import random_bytes
+        from mfp.runtime.pipeline import process_message_async
+
+        correlation_id = random_bytes(16).hex()[:16]
+        context = LogContext(
+            correlation_id=correlation_id,
+            runtime_id=self._identity.data.hex()[:8],
+            agent_id=sender.value.hex()[:8],
+            channel_id=channel_id.value.hex()[:8],
+            operation="send_async",
+        )
+
+        sender_rec = self._lookup_agent(sender)
+        if sender_rec.state == AgentState.QUARANTINED:
+            raise AgentError(AgentErrorCode.QUARANTINED, "Sender is quarantined")
+        if sender_rec.state != AgentState.ACTIVE:
+            raise AgentError(AgentErrorCode.UNBOUND, "Sender is not active")
+
+        if check_rate_limit(sender_rec.message_count, self._config.max_message_rate):
+            self.quarantine_agent(sender, "Rate limit exceeded")
+            raise AgentError(AgentErrorCode.QUARANTINED, "Rate limit exceeded")
+
+        # Cross-runtime path (same as sync — outbound is not async-dependent)
+        crc = self._cross_runtime_channels.get(channel_id.value)
+        if crc is not None:
+            return self._send_cross_runtime(sender, channel_id, payload, crc, correlation_id, context)
+
+        channel = self._lookup_channel(channel_id)
+
+        if sender.value == channel.agent_a.value:
+            dest_id = channel.agent_b
+        elif sender.value == channel.agent_b.value:
+            dest_id = channel.agent_a
+        else:
+            raise AgentError(AgentErrorCode.INVALID_CHANNEL, "Sender not on channel")
+
+        dest_rec = self._lookup_agent(dest_id)
+
+        if self._sg is None:
+            raise AgentError(AgentErrorCode.INVALID_CHANNEL, "No global state")
+
+        # Use async pipeline if destination agent is async, else sync
+        if dest_rec.is_async:
+            result = await process_message_async(
+                sender=sender,
+                channel=channel,
+                payload=payload,
+                global_state=self._sg,
+                config=self._config,
+                deliver=dest_rec.callable,
+                correlation_id=correlation_id,
+            )
+        else:
+            result = process_message(
+                sender=sender,
+                channel=channel,
+                payload=payload,
+                global_state=self._sg,
+                config=self._config,
+                deliver=dest_rec.callable,
+                correlation_id=correlation_id,
+            )
+
+        # Same post-processing as sync send
+        self._deduplication.is_duplicate(channel_id, result.receipt.message_id)
+        advance_channel(channel, result.new_local_state)
+        reset_failure_count(channel)
+        sender_rec.message_count += 1
+        self._update_channel_in_tree(channel_id, result.new_local_state)
+        self._recompute_sg()
+
+        if self._storage:
+            try:
+                self._storage.advance_channel(
+                    channel_id.value, result.new_local_state, self._sg,
+                )
+            except Exception as e:
+                self._logger.error(f"Storage write failed after async send: {e}", context=context)
+
+        return Receipt(
+            message_id=result.receipt.message_id,
+            channel=result.receipt.channel,
+            step=result.receipt.step,
+            correlation_id=correlation_id,
+        )
 
     def _send_cross_runtime(
         self,
