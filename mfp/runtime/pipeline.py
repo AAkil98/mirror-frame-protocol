@@ -11,7 +11,7 @@ Maps to: impl/I-07_pipeline.md
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mfp.core.encoding import build_encoding_context, decode, encode
 from mfp.core.frame import assemble_message, sample_frame, validate_frame
@@ -36,6 +36,7 @@ from mfp.core.types import (
 )
 from mfp.observability.logging import LogContext, TimedOperation, get_logger
 from mfp.observability.timeout import TimeoutError as OperationTimeoutError, with_timeout
+from mfp.storage.engine import StorageConfig
 
 logger = get_logger(__name__)
 
@@ -65,6 +66,8 @@ class RuntimeConfig:
     agent_timeout_seconds: float = 30.0    # Agent callable timeout
     pipeline_timeout_seconds: float = 5.0  # Pipeline processing timeout
     storage_timeout_seconds: float = 10.0  # Storage operation timeout
+    # Persistence (None = in-memory only)
+    storage: StorageConfig | None = None
 
 
 @dataclass(frozen=True)

@@ -21,8 +21,10 @@ from mfp.core.types import (
     AgentId,
     AgentState,
     AgentStatus,
+    Channel,
     ChannelId,
     ChannelInfo,
+    ChannelState,
     ChannelStatus,
     FrameValidationError,
     GlobalState,
@@ -48,6 +50,7 @@ from mfp.runtime.pipeline import (
 )
 from mfp.observability.logging import LogContext, get_logger, log_audit_event
 from mfp.observability.metrics import get_metrics_collector
+from mfp.storage.engine import RuntimeMeta, StorageEngine
 from mfp.runtime.quarantine import (
     check_rate_limit,
     check_validation_failure,
@@ -102,6 +105,12 @@ class Runtime:
         self._deduplication = DeduplicationTracker()
         self._logger = get_logger(__name__)
 
+        # Persistence (None = in-memory only)
+        self._storage: StorageEngine | None = None
+        if self._config.storage is not None:
+            self._storage = StorageEngine(self._config.storage)
+            self._persist_meta()
+
         # Log runtime initialization
         context = LogContext(
             correlation_id="init",
@@ -109,6 +118,130 @@ class Runtime:
             operation="runtime_init",
         )
         self._logger.info("Runtime initialized", context=context)
+
+    @classmethod
+    def recover(
+        cls,
+        config: RuntimeConfig,
+        agent_callables: dict[bytes, AgentCallable] | None = None,
+    ) -> Runtime:
+        """Recover a Runtime from persistent storage.
+
+        Restores agents, channels, Merkle tree, and Sg from the database.
+        Agent callables must be supplied externally (they cannot be serialized).
+        Agents whose callables are not provided remain in BOUND state.
+
+        Args:
+            config: RuntimeConfig with storage configured.
+            agent_callables: Mapping of agent_id bytes -> callable.
+                             Agents not in this dict stay BOUND.
+
+        Returns:
+            A fully reconstructed Runtime.
+
+        Raises:
+            ValueError: If config.storage is None or DB is empty.
+        """
+        if config.storage is None:
+            raise ValueError("Cannot recover without storage configuration")
+
+        callables = agent_callables or {}
+        storage = StorageEngine(config.storage)
+        result = storage.recover()
+        if result is None:
+            storage.close()
+            raise ValueError("No state to recover — database is empty")
+
+        # Build runtime with the same identity
+        rt = cls.__new__(cls)
+        rt._config = config
+        rt._identity = StateValue(result.meta.runtime_id)
+        rt._agents = {}
+        rt._channels = {}
+        rt._sg = None
+        rt._incremental_sg = None
+        rt._agent_counter = result.meta.agent_counter
+        rt._deduplication = DeduplicationTracker()
+        rt._logger = get_logger(__name__)
+        rt._storage = storage
+
+        # Reconstruct channels
+        status_map = {
+            "active": ChannelStatus.ACTIVE,
+            "quarantined": ChannelStatus.QUARANTINED,
+            "closed": ChannelStatus.CLOSED,
+        }
+        for ch_row in result.channels:
+            if ch_row.status == "closed":
+                continue
+            channel = Channel(
+                channel_id=ChannelId(ch_row.channel_id),
+                agent_a=AgentId(ch_row.agent_a),
+                agent_b=AgentId(ch_row.agent_b),
+                state=ChannelState(
+                    local_state=StateValue(ch_row.local_state),
+                    step=ch_row.step,
+                ),
+                depth=ch_row.depth,
+                status=status_map.get(ch_row.status, ChannelStatus.ACTIVE),
+                validation_failure_count=ch_row.validation_failure_count,
+            )
+            rt._channels[ch_row.channel_id] = channel
+
+        # Reconstruct agents
+        state_map = {
+            "bound": AgentState.BOUND,
+            "active": AgentState.ACTIVE,
+            "quarantined": AgentState.QUARANTINED,
+        }
+        def _noop(msg): pass
+
+        for ag_row in result.agents:
+            agent_callable = callables.get(ag_row.agent_id, _noop)
+            has_callable = ag_row.agent_id in callables
+            state = state_map.get(ag_row.state, AgentState.BOUND)
+
+            # Downgrade to BOUND if callable not provided and was ACTIVE
+            if state == AgentState.ACTIVE and not has_callable:
+                state = AgentState.BOUND
+                rt._logger.warning(
+                    f"Agent {ag_row.agent_id.hex()[:8]} recovered without callable — set to BOUND"
+                )
+
+            record = AgentRecord(
+                agent_id=AgentId(ag_row.agent_id),
+                state=state,
+                callable=agent_callable,
+                message_count=ag_row.message_count,
+                quarantine_reason=ag_row.quarantine_reason,
+            )
+
+            # Rebuild agent's channel set
+            for ch_id_bytes, ch in rt._channels.items():
+                if ch.agent_a.value == ag_row.agent_id or ch.agent_b.value == ag_row.agent_id:
+                    record.channels.add(ch_id_bytes)
+
+            rt._agents[ag_row.agent_id] = record
+
+        # Rebuild Merkle tree and Sg
+        if rt._channels:
+            channel_states = [
+                (ch.channel_id, ch.state.local_state)
+                for ch in rt._channels.values()
+            ]
+            rt._incremental_sg = IncrementalSg.from_channel_states(channel_states)
+            rt._recompute_sg()
+
+        rt._logger.info(
+            f"Recovery complete: {len(rt._agents)} agents, "
+            f"{len(rt._channels)} channels, "
+            f"Sg={'present' if rt._sg else 'none'}",
+        )
+
+        for w in result.warnings:
+            rt._logger.warning(f"Recovery warning: {w}")
+
+        return rt
 
     # ------------------------------------------------------------------
     # Identity
@@ -130,9 +263,25 @@ class Runtime:
         """Generate a unique agent ID via I-11 identity scheme.
 
         SHA-256(runtime_identity || counter || random_suffix).
+        Counter persistence is handled by save_agent() in StorageEngine.
         """
         self._agent_counter += 1
         return generate_agent_id(self._identity, self._agent_counter)
+
+    def _persist_meta(self) -> None:
+        """Save runtime metadata to storage."""
+        import time
+        if not self._storage:
+            return
+        meta = RuntimeMeta(
+            runtime_id=self._identity.data,
+            deployment_id=self._config.deployment_id or b"",
+            instance_id=self._config.instance_id or b"",
+            agent_counter=self._agent_counter,
+            schema_version=1,
+            created_at=int(time.time()),
+        )
+        self._storage.save_runtime_meta(meta)
 
     # ------------------------------------------------------------------
     # Global State
@@ -228,6 +377,10 @@ class Runtime:
         )
         self._agents[agent_id.value] = record
 
+        # Persist
+        if self._storage:
+            self._storage.save_agent(agent_id.value, "bound", self._identity.data)
+
         # Log agent binding
         context = LogContext(
             correlation_id=f"bind-{agent_id.value.hex()[:8]}",
@@ -254,6 +407,10 @@ class Runtime:
 
         record.state = AgentState.TERMINATED
         del self._agents[agent_id.value]
+
+        # Persist
+        if self._storage:
+            self._storage.delete_agent(agent_id.value)
 
     def establish_channel(
         self,
@@ -319,6 +476,15 @@ class Runtime:
             self._incremental_sg.add_channel(channel.channel_id, channel.state.local_state)
 
         self._recompute_sg()  # Sync _sg with tree root
+
+        # Persist
+        if self._storage:
+            self._storage.save_channel(channel, self._sg)
+            if rec_a.state == AgentState.ACTIVE:
+                self._storage.update_agent_state(agent_a.value, "active")
+            if rec_b.state == AgentState.ACTIVE:
+                self._storage.update_agent_state(agent_b.value, "active")
+
         return channel.channel_id
 
     def close_channel(self, channel_id: ChannelId) -> None:
@@ -351,6 +517,13 @@ class Runtime:
             if rec and rec.state == AgentState.ACTIVE and not rec.channels:
                 rec.state = AgentState.BOUND
 
+        # Persist
+        if self._storage:
+            self._storage.close_channel(channel_id.value, self._sg)
+            for rec in (rec_a, rec_b):
+                if rec and rec.state == AgentState.BOUND:
+                    self._storage.update_agent_state(rec.agent_id.value, "bound")
+
     def quarantine_agent(self, agent_id: AgentId, reason: str = "") -> None:
         """Quarantine an agent and all its active channels.
 
@@ -358,6 +531,14 @@ class Runtime:
         """
         record = self._lookup_agent(agent_id)
         q_quarantine_agent(record, self._channels, reason)
+
+        # Persist
+        if self._storage:
+            self._storage.update_agent_state(agent_id.value, "quarantined", reason)
+            for ch_id_bytes in record.channels:
+                ch = self._channels.get(ch_id_bytes)
+                if ch and ch.status == ChannelStatus.QUARANTINED:
+                    self._storage.quarantine_channel(ch_id_bytes)
 
         # Record metrics
         metrics = get_metrics_collector()
@@ -371,6 +552,10 @@ class Runtime:
         channel = self._lookup_channel(channel_id)
         q_quarantine_channel(channel, reason)
 
+        # Persist
+        if self._storage:
+            self._storage.quarantine_channel(channel_id.value)
+
         # Record metrics
         metrics = get_metrics_collector()
         metrics.increment_quarantine_events(reason=reason or "unknown")
@@ -383,6 +568,14 @@ class Runtime:
         record = self._lookup_agent(agent_id)
         q_restore_agent(record, self._channels)
 
+        # Persist
+        if self._storage:
+            self._storage.update_agent_state(agent_id.value, "active")
+            for ch_id_bytes in record.channels:
+                ch = self._channels.get(ch_id_bytes)
+                if ch and ch.status == ChannelStatus.ACTIVE:
+                    self._storage.restore_channel(ch_id_bytes)
+
     def restore_channel(self, channel_id: ChannelId) -> None:
         """Restore a quarantined channel.
 
@@ -390,6 +583,10 @@ class Runtime:
         """
         channel = self._lookup_channel(channel_id)
         q_restore_channel(channel)
+
+        # Persist
+        if self._storage:
+            self._storage.restore_channel(channel_id.value)
 
     # ------------------------------------------------------------------
     # Layer 1: Agent-Facing
@@ -499,6 +696,12 @@ class Runtime:
         self._update_channel_in_tree(channel_id, result.new_local_state)
         self._recompute_sg()  # Sync _sg with tree root
 
+        # Persist ratchet advancement and Sg
+        if self._storage:
+            self._storage.advance_channel(
+                channel_id.value, result.new_local_state, self._sg,
+            )
+
         # Add correlation_id to receipt
         receipt = Receipt(
             message_id=result.receipt.message_id,
@@ -576,3 +779,8 @@ class Runtime:
         self._channels.clear()
         self._sg = None
         self._agent_counter = 0
+
+        # Close storage
+        if self._storage:
+            self._storage.close()
+            self._storage = None
