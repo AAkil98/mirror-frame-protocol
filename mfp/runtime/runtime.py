@@ -9,6 +9,7 @@ Maps to: impl/I-06_runtime.md
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 from mfp.agent.identity import generate_agent_id
@@ -125,6 +126,10 @@ class Runtime:
         self._deduplication = DeduplicationTracker()
         self._logger = get_logger(__name__)
 
+        # Per-channel ordering locks (spec: runtime-interface.md §4.9)
+        self._channel_locks: dict[bytes, threading.Lock] = {}
+        self._sg_lock = threading.Lock()
+
         # Federation
         self._bilateral_channels: dict[bytes, BilateralChannel] = {}
         self._cross_runtime_channels: dict[bytes, CrossRuntimeChannel] = {}
@@ -145,6 +150,12 @@ class Runtime:
             operation="runtime_init",
         )
         self._logger.info("Runtime initialized", context=context)
+
+    def _get_channel_lock(self, channel_id_bytes: bytes) -> threading.Lock:
+        """Get or create a per-channel lock for message ordering."""
+        if channel_id_bytes not in self._channel_locks:
+            self._channel_locks[channel_id_bytes] = threading.Lock()
+        return self._channel_locks[channel_id_bytes]
 
     @classmethod
     def recover(
@@ -190,6 +201,8 @@ class Runtime:
         rt._agent_counter = result.meta.agent_counter
         rt._deduplication = DeduplicationTracker()
         rt._logger = get_logger(__name__)
+        rt._channel_locks = {}
+        rt._sg_lock = threading.Lock()
         rt._bilateral_channels = {}
         rt._cross_runtime_channels = {}
         rt._transport_server = None
@@ -565,6 +578,7 @@ class Runtime:
 
         ch_close(self._channels, channel_id)
         self._deduplication.clear_channel(channel_id)
+        self._channel_locks.pop(channel_id.value, None)  # Clean up lock
         self._recompute_sg()  # Sync _sg with tree root
 
         # Deactivate agents that have no remaining channels (ACTIVE → BOUND)
@@ -1036,67 +1050,67 @@ class Runtime:
         if self._sg is None:
             raise AgentError(AgentErrorCode.INVALID_CHANNEL, "No global state")
 
-        try:
-            result = process_message(
-                sender=sender,
-                channel=channel,
-                payload=payload,
-                global_state=self._sg,
-                config=self._config,
-                deliver=dest_rec.callable,
-                correlation_id=correlation_id,
-            )
-        except AgentError as e:
-            # Agent timeout: quarantine the destination agent
-            if e.code == AgentErrorCode.TIMEOUT:
-                self._logger.warning(
-                    f"Agent timeout, quarantining destination agent: {str(e)}",
-                    context=context,
-                    dest_agent=dest_id.value.hex()[:8],
-                )
-                self.quarantine_agent(dest_id, f"Agent callable timeout: {str(e)}")
-            raise
-        except FrameValidationError as e:
-            # Validation failure: track and potentially quarantine
-            increment_failure_count(channel)
-
-            # Record metrics
-            metrics = get_metrics_collector()
-            metrics.increment_validation_failures(error_type=type(e).__name__)
-
-            if check_validation_failure(
-                channel, self._config.validation_failure_threshold
-            ):
-                q_quarantine_channel(channel)
-            raise
-
-        # Replay protection: record message ID
-        self._deduplication.is_duplicate(channel_id, result.receipt.message_id)
-
-        # Success: advance state
-        advance_channel(channel, result.new_local_state)
-        reset_failure_count(channel)
-        sender_rec.message_count += 1
-
-        # Update Merkle tree incrementally (O(log N) instead of O(N))
-        self._update_channel_in_tree(channel_id, result.new_local_state)
-        self._recompute_sg()  # Sync _sg with tree root
-
-        # Persist ratchet advancement and Sg.
-        # If storage write fails, we log the error but do NOT roll back
-        # in-memory state — the message was already delivered to the agent.
-        # On next restart, recovery will restore from the last successful
-        # persisted state (the message will be re-delivered).
-        if self._storage:
+        # Per-channel lock ensures message ordering (spec: runtime-interface.md §4.9)
+        channel_lock = self._get_channel_lock(channel_id.value)
+        with channel_lock:
             try:
-                self._storage.advance_channel(
-                    channel_id.value, result.new_local_state, self._sg,
+                result = process_message(
+                    sender=sender,
+                    channel=channel,
+                    payload=payload,
+                    global_state=self._sg,
+                    config=self._config,
+                    deliver=dest_rec.callable,
+                    correlation_id=correlation_id,
                 )
-            except Exception as e:
-                self._logger.error(
-                    f"Storage write failed after send — state diverged: {e}",
-                    context=context,
-                )
+            except AgentError as e:
+                # Agent timeout: quarantine the destination agent
+                if e.code == AgentErrorCode.TIMEOUT:
+                    self._logger.warning(
+                        f"Agent timeout, quarantining destination agent: {str(e)}",
+                        context=context,
+                        dest_agent=dest_id.value.hex()[:8],
+                    )
+                    self.quarantine_agent(dest_id, f"Agent callable timeout: {str(e)}")
+                raise
+            except FrameValidationError as e:
+                # Validation failure: track and potentially quarantine
+                increment_failure_count(channel)
+
+                # Record metrics
+                metrics = get_metrics_collector()
+                metrics.increment_validation_failures(error_type=type(e).__name__)
+
+                if check_validation_failure(
+                    channel, self._config.validation_failure_threshold
+                ):
+                    q_quarantine_channel(channel)
+                raise
+
+            # Replay protection: record message ID
+            self._deduplication.is_duplicate(channel_id, result.receipt.message_id)
+
+            # Success: advance state
+            advance_channel(channel, result.new_local_state)
+            reset_failure_count(channel)
+            sender_rec.message_count += 1
+
+            # Update Merkle tree incrementally (O(log N) instead of O(N))
+            self._update_channel_in_tree(channel_id, result.new_local_state)
+            with self._sg_lock:
+                self._recompute_sg()  # Sync _sg with tree root
+
+            # Persist ratchet advancement and Sg.
+            if self._storage:
+                try:
+                    self._storage.advance_channel(
+                        channel_id.value, result.new_local_state, self._sg,
+                    )
+                except Exception as e:
+                    self._logger.error(
+                        f"Storage write failed after send — state diverged: {e}",
+                        context=context,
+                    )
 
         # Add correlation_id to receipt
         receipt = Receipt(
@@ -1173,43 +1187,47 @@ class Runtime:
         if self._sg is None:
             raise AgentError(AgentErrorCode.INVALID_CHANNEL, "No global state")
 
-        # Use async pipeline if destination agent is async, else sync
-        if dest_rec.is_async:
-            result = await process_message_async(
-                sender=sender,
-                channel=channel,
-                payload=payload,
-                global_state=self._sg,
-                config=self._config,
-                deliver=dest_rec.callable,
-                correlation_id=correlation_id,
-            )
-        else:
-            result = process_message(
-                sender=sender,
-                channel=channel,
-                payload=payload,
-                global_state=self._sg,
-                config=self._config,
-                deliver=dest_rec.callable,
-                correlation_id=correlation_id,
-            )
-
-        # Same post-processing as sync send
-        self._deduplication.is_duplicate(channel_id, result.receipt.message_id)
-        advance_channel(channel, result.new_local_state)
-        reset_failure_count(channel)
-        sender_rec.message_count += 1
-        self._update_channel_in_tree(channel_id, result.new_local_state)
-        self._recompute_sg()
-
-        if self._storage:
-            try:
-                self._storage.advance_channel(
-                    channel_id.value, result.new_local_state, self._sg,
+        # Per-channel lock ensures message ordering (spec: runtime-interface.md §4.9)
+        channel_lock = self._get_channel_lock(channel_id.value)
+        with channel_lock:
+            # Use async pipeline if destination agent is async, else sync
+            if dest_rec.is_async:
+                result = await process_message_async(
+                    sender=sender,
+                    channel=channel,
+                    payload=payload,
+                    global_state=self._sg,
+                    config=self._config,
+                    deliver=dest_rec.callable,
+                    correlation_id=correlation_id,
                 )
-            except Exception as e:
-                self._logger.error(f"Storage write failed after async send: {e}", context=context)
+            else:
+                result = process_message(
+                    sender=sender,
+                    channel=channel,
+                    payload=payload,
+                    global_state=self._sg,
+                    config=self._config,
+                    deliver=dest_rec.callable,
+                    correlation_id=correlation_id,
+                )
+
+            # Same post-processing as sync send
+            self._deduplication.is_duplicate(channel_id, result.receipt.message_id)
+            advance_channel(channel, result.new_local_state)
+            reset_failure_count(channel)
+            sender_rec.message_count += 1
+            self._update_channel_in_tree(channel_id, result.new_local_state)
+            with self._sg_lock:
+                self._recompute_sg()
+
+            if self._storage:
+                try:
+                    self._storage.advance_channel(
+                        channel_id.value, result.new_local_state, self._sg,
+                    )
+                except Exception as e:
+                    self._logger.error(f"Storage write failed after async send: {e}", context=context)
 
         return Receipt(
             message_id=result.receipt.message_id,
@@ -1238,6 +1256,26 @@ class Runtime:
         bc = self._bilateral_channels.get(crc.bilateral_id)
         if bc is None:
             raise AgentError(AgentErrorCode.INVALID_CHANNEL, "Bilateral channel not found")
+
+        # Bilateral-level lock: serializes all agent channels on same bilateral
+        bilateral_lock = self._get_channel_lock(crc.bilateral_id)
+        with bilateral_lock:
+            return self._send_cross_runtime_locked(
+                sender, channel_id, payload, crc, bc, correlation_id, context,
+            )
+
+    def _send_cross_runtime_locked(
+        self,
+        sender: AgentId,
+        channel_id: ChannelId,
+        payload: bytes,
+        crc: CrossRuntimeChannel,
+        bc: BilateralChannel,
+        correlation_id: str,
+        context: LogContext,
+    ) -> Receipt:
+        """Cross-runtime send while holding bilateral lock."""
+        from mfp.runtime.pipeline import process_cross_runtime_outbound
 
         result = process_cross_runtime_outbound(
             sender=sender,
