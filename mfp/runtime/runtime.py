@@ -392,6 +392,26 @@ class Runtime:
 
         return agent_id
 
+    def rebind_agent(self, agent_id: AgentId, agent_callable: AgentCallable) -> None:
+        """Re-attach a callable to an existing BOUND agent.
+
+        Used after recovery when an agent was restored without its callable.
+        Transitions the agent to ACTIVE if it has channels.
+
+        Maps to: I-06 §7.1 (rebind variant).
+        """
+        record = self._lookup_agent(agent_id)
+        if record.state not in (AgentState.BOUND, AgentState.ACTIVE):
+            raise AgentError(
+                AgentErrorCode.UNBOUND,
+                f"Cannot rebind agent in {record.state.name} state",
+            )
+        record.callable = agent_callable
+        if record.channels and record.state == AgentState.BOUND:
+            record.state = AgentState.ACTIVE
+            if self._storage:
+                self._storage.update_agent_state(agent_id.value, "active")
+
     def unbind_agent(self, agent_id: AgentId) -> None:
         """Unbind an agent from the runtime.
 
@@ -589,6 +609,54 @@ class Runtime:
             self._storage.restore_channel(channel_id.value)
 
     # ------------------------------------------------------------------
+    # Persistence migration
+    # ------------------------------------------------------------------
+
+    def enable_persistence(self, storage_config: "StorageConfig") -> None:
+        """Upgrade a running in-memory Runtime to persistent mode.
+
+        Snapshots current state (agents, channels, Sg) into a new
+        StorageEngine. From this point forward, all mutations persist.
+
+        Raises ValueError if storage is already active.
+        """
+        from mfp.storage.engine import StorageConfig as _SC  # noqa: F811
+        if self._storage is not None:
+            raise ValueError("Storage is already active")
+
+        storage = StorageEngine(storage_config)
+
+        # Persist runtime metadata
+        import time
+        meta = RuntimeMeta(
+            runtime_id=self._identity.data,
+            deployment_id=self._config.deployment_id or b"",
+            instance_id=self._config.instance_id or b"",
+            agent_counter=self._agent_counter,
+            schema_version=1,
+            created_at=int(time.time()),
+        )
+        storage.save_runtime_meta(meta)
+
+        # Persist all agents
+        for record in self._agents.values():
+            storage.save_agent(
+                record.agent_id.value,
+                record.state.name.lower(),
+                self._identity.data,
+            )
+
+        # Persist all channels and Sg
+        for channel in self._channels.values():
+            storage.save_channel(channel, self._sg)
+
+        if self._sg:
+            storage.save_sg_cache(self._sg)
+
+        self._storage = storage
+        self._logger.info("Persistence enabled — state migrated to storage")
+
+    # ------------------------------------------------------------------
     # Layer 1: Agent-Facing
     # ------------------------------------------------------------------
 
@@ -696,11 +764,21 @@ class Runtime:
         self._update_channel_in_tree(channel_id, result.new_local_state)
         self._recompute_sg()  # Sync _sg with tree root
 
-        # Persist ratchet advancement and Sg
+        # Persist ratchet advancement and Sg.
+        # If storage write fails, we log the error but do NOT roll back
+        # in-memory state — the message was already delivered to the agent.
+        # On next restart, recovery will restore from the last successful
+        # persisted state (the message will be re-delivered).
         if self._storage:
-            self._storage.advance_channel(
-                channel_id.value, result.new_local_state, self._sg,
-            )
+            try:
+                self._storage.advance_channel(
+                    channel_id.value, result.new_local_state, self._sg,
+                )
+            except Exception as e:
+                self._logger.error(
+                    f"Storage write failed after send — state diverged: {e}",
+                    context=context,
+                )
 
         # Add correlation_id to receipt
         receipt = Receipt(
