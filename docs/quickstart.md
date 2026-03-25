@@ -37,9 +37,9 @@ def bob(msg):
     print(f"[Bob] Received: {msg.payload.decode()}")
 ```
 
-**Signature:** `(msg: DeliveredMessage) -> None`
+**Signature:** `(msg: DeliveredMessage) -> None` (sync) or `async (msg: DeliveredMessage) -> None` (async)
 
-The agent callable receives a `DeliveredMessage` with `payload`, `sender`, `channel`, and `message_id` fields.
+The agent callable receives a `DeliveredMessage` with `payload`, `sender`, `channel`, and `message_id` fields. Async callables are auto-detected by `bind()`.
 
 ## Step 3: Bind Agents to the Runtime
 
@@ -48,7 +48,7 @@ Binding registers an agent with the runtime and assigns it a unique `AgentId`:
 ```python
 from mfp import bind
 
-# Bind agents
+# Bind agents (accepts both sync and async callables)
 alice_handle = bind(runtime, alice)
 bob_handle = bind(runtime, bob)
 
@@ -134,7 +134,7 @@ bob_channel = bob_channels[0]
 reply_receipt = mfp_send(
     bob_handle,
     channel_id=bob_channel.channel_id,
-    plaintext=b"Hi Alice! Message received."
+    payload=b"Hi Alice! Message received.",
 )
 
 print(f"Reply sent: {reply_receipt.message_id.hex()[:16]}...")
@@ -169,13 +169,11 @@ from mfp import (
 )
 
 # Agent callables
-def alice(channel_id, message):
-    print(f"[Alice] {message.decode()}")
-    return {"status": "ok"}
+def alice(msg):
+    print(f"[Alice] {msg.payload.decode()}")
 
-def bob(channel_id, message):
-    print(f"[Bob] {message.decode()}")
-    return {"status": "ok"}
+def bob(msg):
+    print(f"[Bob] {msg.payload.decode()}")
 
 # Initialize
 config = RuntimeConfig()
@@ -206,10 +204,11 @@ runtime.shutdown()
 ## Next Steps
 
 - **[API Reference](api-reference.md)** — explore the full library interface
-- **[Server Guide](server-guide.md)** — run MFP as a standalone process
 - **[Architecture](architecture.md)** — understand the internal design
 - **[Security Model](security.md)** — learn about MFP's security guarantees
+- **[Production Guide](production-guide.md)** — deployment and monitoring
+- **[Migration Guide](migration-guide.md)** — upgrading from 0.1.0
 
 ---
 
-**Tip:** For production use, persist agent state using the `StorageEngine` and configure federation via `TransportServer`. See the [Server Guide](server-guide.md) for details.
+**Tip:** For production use, persist agent state using `StorageConfig` and configure federation via `TransportServer`. See the [Production Guide](production-guide.md) for details.

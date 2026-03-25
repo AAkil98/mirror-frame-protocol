@@ -231,6 +231,55 @@ config = RuntimeConfig(
 - New connections rejected when limit reached
 - Prevents OOM and file descriptor exhaustion
 
+### 1.5 Persistence Configuration
+
+MFP supports optional SQLite-based persistence via `StorageConfig`. When enabled, all agent state, channels, and ratchet states are automatically persisted.
+
+**Configuration:**
+
+```python
+from mfp.storage.engine import StorageConfig
+from mfp.runtime.pipeline import RuntimeConfig
+
+config = RuntimeConfig(
+    storage=StorageConfig(path="/data/mfp/state.db"),
+    storage_timeout_seconds=10.0,
+)
+```
+
+**Notes:**
+- Without `storage`, all state is in-memory only and lost on restart
+- At-rest encryption is optional via `StorageConfig(master_key_file="...")`
+- Storage encryption uses AES-256-GCM with random nonces (not compatible with 0.1.0 encrypted databases; see [Migration Guide](migration-guide.md))
+
+### 1.6 Federation Configuration
+
+Federation enables cross-runtime communication between MFP instances.
+
+**Configuration:**
+
+```python
+# Bootstrap bilateral channel with a peer runtime
+bc = runtime.bootstrap_bilateral_deterministic(peer_runtime_id)
+
+# Establish cross-runtime channel
+crc = runtime.establish_cross_runtime_channel(
+    local_agent_id, remote_agent_id, bc.bilateral_id,
+)
+
+# Send cross-runtime messages using the same mfp_send API
+receipt = mfp_send(handle, channel_id=crc.channel_id, payload=b"hello")
+```
+
+**Key settings in `RuntimeConfig`:**
+- `max_bilateral_channels` — Maximum bilateral channels (default: 100)
+- `supported_algorithms` — Encoding algorithms for negotiation (default: AES-256-GCM)
+
+**Operational notes:**
+- Federation uses TCP transport with connection pooling
+- Key rotation is supported via `mfp.federation.rotation`
+- Recovery protocol handles dropped messages and state divergence automatically
+
 ---
 
 ## P2: Performance Optimization

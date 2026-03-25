@@ -70,7 +70,7 @@ The foundation layer providing cryptographic primitives and frame construction.
 ### `primitives.py`
 
 Low-level cryptographic operations:
-- **ChaCha20-Poly1305** — AEAD encryption/decryption
+- **AES-256-GCM** — AEAD encryption/decryption (default algorithm)
 - **HMAC-SHA256** — Message authentication
 - **X25519** — Diffie-Hellman key exchange
 - **SHA-256** — Hashing and key derivation
@@ -97,15 +97,20 @@ Uses HMAC-based ratcheting for forward secrecy.
 ### `encoding.py`
 
 Payload transformation:
-- **encode_payload()** — Encrypts plaintext with ChaCha20-Poly1305
-- **decode_payload()** — Decrypts ciphertext, verifies authentication tag
+- **encode()** — Encrypts plaintext with AES-256-GCM
+- **decode()** — Decrypts ciphertext, verifies authentication tag
+
+### `validation.py`
+
+Input validation helpers for configuration and runtime parameters.
 
 ### `types.py`
 
 Core type definitions:
-- `AgentId`, `ChannelId`, `MessageId` (32-byte identifiers)
-- `AgentStatus` (BOUND, ACTIVE, QUARANTINED, UNBOUND)
+- `AgentId`, `ChannelId`, `MessageId` (identifier wrappers)
+- `AgentState` (UNREGISTERED, BINDING, BOUND, ACTIVE, QUARANTINED, TERMINATED)
 - `StateValue` (ratchet state, 32 bytes)
+- `DeliveredMessage`, `Receipt`, `ProtocolMessage`
 - Error types and enums
 
 ---
@@ -138,7 +143,7 @@ SQLite schema definitions:
 
 At-rest encryption (optional):
 - **encrypt_value()** / **decrypt_value()** — Database field encryption
-- Uses ChaCha20-Poly1305 with a master key from `storage.master_key_file`
+- Uses AES-256-GCM with a master key from `storage.master_key_file`
 
 ---
 
@@ -160,11 +165,12 @@ Holds the `StorageEngine` and global ratchet state.
 
 ### `pipeline.py`
 
-Agent callable wrapper:
-- Validates agent state before message delivery
-- Invokes agent callable with `(channel_id, plaintext_message)`
-- Captures return value for hooks/logging
-- Enforces retry logic and error handling
+Six-stage message pipeline (ACCEPT, FRAME, ENCODE, VALIDATE, DECODE, DELIVER):
+- Validates send requests and payload size limits
+- Samples frames, encrypts/decrypts, and validates frame pairs
+- Invokes agent callable with `DeliveredMessage`
+- Supports both sync and async pipelines (`process_message` / `process_message_async`)
+- Timeout protection on agent callable execution
 
 ### `channels.py`
 
@@ -293,7 +299,7 @@ Prevents federation from stalling due to dropped messages.
 - Forgery (frames cryptographically bound to ratchet state)
 
 **Encryption provides:**
-- Confidentiality (ChaCha20-Poly1305 AEAD)
+- Confidentiality (AES-256-GCM AEAD)
 - Authenticity (HMAC verification)
 - Forward secrecy (ratchet never reverses)
 
@@ -380,12 +386,18 @@ Coverage: ~95% (excluding server.py boilerplate).
 
 ### Custom Agent Types
 
-Implement the agent callable signature:
+Implement the agent callable signature (sync or async):
 
 ```python
-def agent(channel_id: bytes, message: bytes) -> dict:
+from mfp.core.types import DeliveredMessage
+
+def agent(msg: DeliveredMessage) -> None:
     # Your logic here
-    return {"status": "ok"}
+    print(msg.payload.decode())
+
+# Or async:
+async def async_agent(msg: DeliveredMessage) -> None:
+    await process(msg.payload)
 ```
 
 ### Lifecycle Hooks
@@ -448,6 +460,8 @@ Production hardening features for monitoring, resilience, and performance.
 - Thread-based timeout enforcement
 - Agent, pipeline, storage timeouts
 - Automatic quarantine on timeout
+
+**http_server.py** — HTTP server for health and metrics endpoints.
 
 ### Performance Optimizations
 
