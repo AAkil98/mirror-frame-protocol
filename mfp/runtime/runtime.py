@@ -483,6 +483,14 @@ class Runtime:
         if self._storage:
             self._storage.delete_agent(agent_id.value)
 
+        # Audit
+        context = LogContext(
+            correlation_id=f"unbind-{agent_id.value.hex()[:8]}",
+            runtime_id=self._identity.data.hex()[:8],
+            operation="unbind_agent",
+        )
+        log_audit_event(AuditEventType.AGENT_UNBOUND, context, agent_id=agent_id.value.hex()[:8], reason="unbound")
+
     def establish_channel(
         self,
         agent_a: AgentId,
@@ -556,6 +564,19 @@ class Runtime:
             if rec_b.state == AgentState.ACTIVE:
                 self._storage.update_agent_state(agent_b.value, "active")
 
+        # Audit
+        context = LogContext(
+            correlation_id=f"establish-{channel.channel_id.value.hex()[:8]}",
+            runtime_id=self._identity.data.hex()[:8],
+            operation="establish_channel",
+        )
+        log_audit_event(
+            AuditEventType.CHANNEL_ESTABLISHED, context,
+            channel_id=channel.channel_id.value.hex()[:8],
+            agent_a=agent_a.value.hex()[:8],
+            agent_b=agent_b.value.hex()[:8],
+        )
+
         return channel.channel_id
 
     def close_channel(self, channel_id: ChannelId) -> None:
@@ -595,6 +616,14 @@ class Runtime:
             for rec in (rec_a, rec_b):
                 if rec and rec.state == AgentState.BOUND:
                     self._storage.update_agent_state(rec.agent_id.value, "bound")
+
+        # Audit
+        context = LogContext(
+            correlation_id=f"close-{channel_id.value.hex()[:8]}",
+            runtime_id=self._identity.data.hex()[:8],
+            operation="close_channel",
+        )
+        log_audit_event(AuditEventType.CHANNEL_CLOSED, context, channel_id=channel_id.value.hex()[:8], reason="closed")
 
     def quarantine_agent(self, agent_id: AgentId, reason: str = "") -> None:
         """Quarantine an agent and all its active channels.
@@ -648,6 +677,14 @@ class Runtime:
                 if ch and ch.status == ChannelStatus.ACTIVE:
                     self._storage.restore_channel(ch_id_bytes)
 
+        # Audit
+        context = LogContext(
+            correlation_id=f"restore-{agent_id.value.hex()[:8]}",
+            runtime_id=self._identity.data.hex()[:8],
+            operation="restore_agent",
+        )
+        log_audit_event(AuditEventType.RESTORE_AGENT, context, agent_id=agent_id.value.hex()[:8])
+
     def restore_channel(self, channel_id: ChannelId) -> None:
         """Restore a quarantined channel.
 
@@ -659,6 +696,14 @@ class Runtime:
         # Persist
         if self._storage:
             self._storage.restore_channel(channel_id.value)
+
+        # Audit
+        context = LogContext(
+            correlation_id=f"restore-{channel_id.value.hex()[:8]}",
+            runtime_id=self._identity.data.hex()[:8],
+            operation="restore_channel",
+        )
+        log_audit_event(AuditEventType.RESTORE_CHANNEL, context, channel_id=channel_id.value.hex()[:8])
 
     # ------------------------------------------------------------------
     # Federation (Layer 2)
@@ -717,6 +762,19 @@ class Runtime:
             f"Bilateral channel bootstrapped (deterministic) with peer "
             f"{peer_runtime_id.value.data.hex()[:8]}",
         )
+
+        # Audit
+        context = LogContext(
+            correlation_id=f"bilateral-{bid.hex()[:8]}",
+            runtime_id=self._identity.data.hex()[:8],
+            operation="bootstrap_bilateral_deterministic",
+        )
+        log_audit_event(
+            AuditEventType.BILATERAL_BOOTSTRAP, context,
+            bilateral_id=bid.hex()[:8],
+            peer_runtime=peer_runtime_id.value.data.hex()[:8],
+        )
+
         return bc
 
     def bootstrap_bilateral_ceremonial(
@@ -1122,6 +1180,14 @@ class Runtime:
             channel=result.receipt.channel,
             step=result.receipt.step,
             correlation_id=correlation_id,
+        )
+
+        # Audit
+        log_audit_event(
+            AuditEventType.MESSAGE_SENT, context,
+            channel_id=channel_id.value.hex()[:8],
+            sender=sender.value.hex()[:8],
+            step=receipt.step,
         )
 
         self._logger.info("Message sent successfully", context=context, step=result.receipt.step)
