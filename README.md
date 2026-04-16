@@ -2,9 +2,9 @@
 
 **Production-ready Python implementation of the Mirror Frame Protocol**
 
-This is the reference Python implementation of [MFP](https://github.com/Madahub-dev/mfp-spec), a protocol for secure, peer-to-peer communication between autonomous agents. It provides end-to-end encrypted channels, federated message transport, and a minimal API for agent lifecycle management.
+This is the reference Python implementation of [MFP](https://github.com/AAkil98/mfp-spec), a protocol for secure, peer-to-peer communication between autonomous agents. It provides end-to-end encrypted channels, federated message transport, and a minimal API for agent lifecycle management.
 
-> **Protocol Specification:** For the complete MFP protocol design and specification, see [mfp-spec](https://github.com/Madahub-dev/mfp-spec)
+> **Protocol Specification:** For the complete MFP protocol design and specification, see [mfp-spec](https://github.com/AAkil98/mfp-spec)
 
 ## Features
 
@@ -26,7 +26,7 @@ pip install pymfp
 Or install from source:
 
 ```bash
-git clone https://github.com/Madahub-dev/MFP.git
+git clone https://github.com/AAkil98/MFP.git
 cd MFP
 pip install -e .
 ```
@@ -118,7 +118,7 @@ Run this script to see agents communicate through MFP channels.
 - [Contributing](docs/contributing.md) — development setup and guidelines
 
 **Protocol Specification:**
-- [MFP Spec Repository](https://github.com/Madahub-dev/mfp-spec) — complete protocol design and specification
+- [MFP Spec Repository](https://github.com/AAkil98/mfp-spec) — complete protocol design and specification
 
 ## CLI Usage
 
@@ -140,7 +140,7 @@ Set up development environment:
 
 ```bash
 # Clone and install with dev dependencies
-git clone https://github.com/Madahub-dev/MFP.git
+git clone https://github.com/AAkil98/MFP.git
 cd MFP
 pip install -e ".[dev]"
 
@@ -165,7 +165,7 @@ Apache License 2.0 — see [LICENSE](LICENSE) for details.
 
 ## Related Repositories
 
-- [mfp-spec](https://github.com/Madahub-dev/mfp-spec) — MFP protocol specification and design documentation
+- [mfp-spec](https://github.com/AAkil98/mfp-spec) — MFP protocol specification and design documentation
 
 ## Credits
 
